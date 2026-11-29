@@ -648,3 +648,70 @@ test("the card explains what switching accounts costs in tokens", async () => {
   assert.match(text, /deepseek-v4\.1-flash/, "the measured example must be cited");
   assert.match(text, /glm-5\.2/, "the counter-example must be cited too");
 });
+
+test("credits render as a number even though the host sends an object", async () => {
+  // The host reports credits as { total, expiringSoon? }, and the card used to
+  // render the object itself — every cell read "[object Object]". Nothing
+  // type-checks across the host/client boundary, so this is pinned at the DOM.
+  const React = makeReact();
+  const { component, scope } = mountCard(React);
+  React.reset();
+  const tree = await React.flush(component, { scope });
+  const text = renderedText(tree);
+  assert.equal(text.includes("[object Object]"), false, "the object must never be rendered directly");
+});
+
+test("a numeric-looking credits object shows its total", async () => {
+  const React = makeReact();
+  const withCredits = {
+    ok: true,
+    upstream: { version: "5.34.3" },
+    lanes: [{ id: "pool", provider: "workbuddy-pool", region: "cn", mode: "priority", serving: null, ranked: [] }],
+  };
+  const accountsWithCredits = {
+    accounts: [
+      { id: "aaa", accountName: "账号A", credits: { total: 1234.56 } },
+      { id: "bbb", accountName: "账号B", credits: { total: 78.9, expiringSoon: 20 } },
+    ],
+  };
+  const factory = loadCard(async (url) => ({
+    ok: true,
+    json: async () => (String(url).includes("/accounts") ? accountsWithCredits : withCredits),
+  }));
+  const result = factory(() => React);
+  const scope = {
+    getSnapshot: () => ({ value: { lanes: [{ id: "pool", provider: "workbuddy-pool", region: "cn", mode: "priority", order: ["aaa", "bbb"], enabled: true }] } }),
+    set: async () => true,
+  };
+  let component;
+  result.apply({ get: () => ({ get: () => scope }), slots: { inject: (_n, fn) => fn(), register: (_s, c) => { component = c; return () => {}; } } });
+  React.reset();
+  const tree = await React.flush(component, { scope });
+  const text = renderedText(tree);
+  assert.match(text, /1234\.6/, "the total must be formatted, not objectified");
+  assert.match(text, /78\.9/, "a low balance still shows its number");
+});
+
+test("an unreadable balance shows a dash, never a fabricated zero", async () => {
+  const React = makeReact();
+  const noCredits = {
+    accounts: [{ id: "aaa", accountName: "账号A", creditError: "balance read returned no total" }],
+  };
+  const status = { ok: true, upstream: { version: "5.34.3" }, lanes: [{ id: "pool", provider: "workbuddy-pool", region: "cn", mode: "priority", serving: null, ranked: [] }] };
+  const factory = loadCard(async (url) => ({
+    ok: true,
+    json: async () => (String(url).includes("/accounts") ? noCredits : status),
+  }));
+  const result = factory(() => React);
+  const scope = {
+    getSnapshot: () => ({ value: { lanes: [{ id: "pool", provider: "workbuddy-pool", region: "cn", mode: "priority", order: ["aaa"], enabled: true }] } }),
+    set: async () => true,
+  };
+  let component;
+  result.apply({ get: () => ({ get: () => scope }), slots: { inject: (_n, fn) => fn(), register: (_s, c) => { component = c; return () => {}; } } });
+  React.reset();
+  const tree = await React.flush(component, { scope });
+  const text = renderedText(tree);
+  assert.match(text, /—/, "an unreadable balance is a dash");
+  assert.equal(/\b0\.0\b/.test(text), false, "and it must not be mistaken for a drained account");
+});
