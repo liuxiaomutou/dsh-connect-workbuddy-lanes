@@ -318,7 +318,25 @@ test("an empty configuration can create the first lane from the card", async () 
     getSnapshot: () => ({ value: { lanes: [] } }),
     async set(field, value) { this.writes.push({ field, value }); return true; },
   };
-  const { component } = mountCard(React, emptyScope);
+  // An empty host too: the editor is seeded from /status when the scope is
+  // unreachable, so a fixture that reported a lane would make "new lane" produce
+  // two of them and this test would be asserting the wrong thing.
+  const emptyStatus = { ok: true, upstream: { version: "5.34.3" }, lanes: [] };
+  const factory = loadCard(async (url) => {
+    const target = String(url);
+    // Refuse the host endpoint so the save falls through to the settings scope,
+    // which is the path this test asserts on.
+    if (target.endsWith("/save")) {
+      return { ok: false, status: 503, json: async () => ({ ok: false, error: "no endpoint" }) };
+    }
+    return { ok: true, json: async () => (target.includes("/accounts") ? ACCOUNTS : emptyStatus) };
+  });
+  const result = factory(() => React);
+  let component;
+  result.apply({
+    get: () => ({ get: () => emptyScope }),
+    slots: { inject: (_n, fn) => fn(), register: (_s, c) => { component = c; return () => {}; } },
+  });
   React.reset();
   const tree = await React.flush(component, { scope: emptyScope });
 
@@ -753,4 +771,72 @@ test("the editor key does not depend on the editable id", async () => {
     assert.equal(typeof key === "string" && key.includes("pool"), false,
       `the editor key must not be the lane id (got ${String(key)})`);
   }
+});
+
+test("a lane that exists in the host but not in the scope is still EDITABLE", async () => {
+  // The reported state: the status line said "已注册 1 条 lane" and the ranking
+  // table showed lane-1, while the editor above it said "还没有配置任何 lane".
+  // The editor was seeded ONLY from the settings scope, which the browser cannot
+  // always resolve (the namespace is a loader id the host derives).
+  const React = makeReact();
+  const hostLane = {
+    ok: true,
+    upstream: { version: "5.34.3" },
+    lanes: [{
+      id: "lane-1", provider: "workbuddy-lane-1", label: "X", region: "cn", mode: "priority", enabled: true,
+      order: ["aaa"], wouldServe: "aaa", serving: null,
+      ranked: [{ accountId: "aaa", accountName: "账号A", credits: { total: 100 } }],
+    }],
+  };
+  const factory = loadCard(async (url) => ({
+    ok: true,
+    json: async () => (String(url).includes("/accounts") ? ACCOUNTS : hostLane),
+  }));
+  const result = factory(() => React);
+  // A forms service that serves NOTHING for this plugin — the failure mode.
+  result.apply({
+    get: (key) => (key === "configForms" ? { get: () => undefined, entries: () => [] } : undefined),
+    slots: { inject: (_n, fn) => fn(), register: (_s, c) => { component = c; return () => {}; } },
+  });
+  let component;
+  // Re-register to capture the component (apply already ran above).
+  result.apply({
+    get: (key) => (key === "configForms" ? { get: () => undefined, entries: () => [] } : undefined),
+    slots: { inject: (_n, fn) => fn(), register: (_s, c) => { component = c; return () => {}; } },
+  });
+  React.reset();
+  const tree = await React.flush(component, {});
+  const text = renderedText(tree);
+  assert.equal(text.includes("还没有配置任何 lane"), false, "the empty state must not appear when the host has a lane");
+  assert.match(text, /WorkBuddy 账号通道/, "the card must carry a title");
+});
+
+test("the heading explains what a lane is", async () => {
+  const React = makeReact();
+  const { component, scope } = mountCard(React);
+  React.reset();
+  const tree = await React.flush(component, { scope });
+  const text = renderedText(tree);
+  assert.match(text, /WorkBuddy 账号通道/);
+  assert.match(text, /独立的模型分组/, "the heading must say what the page configures");
+});
+
+test("describe() carries the saved config so the editor can seed itself", async () => {
+  const { mount } = await import("../lib/index.js");
+  const ctx = {
+    logger: { info() {}, warn() {}, error() {} },
+    llm: { registerAdapter: () => () => {}, registerConfigurableProviders: () => () => {} },
+    settings: { describe: () => [], mutate: async () => {} },
+    webServer: { register: () => () => {} },
+    get: () => undefined,
+    effect: () => () => {},
+  };
+  const api = await mount(ctx, { lanes: [{ id: "p", region: "cn", mode: "round-robin", order: ["aaa", "bbb"], label: "L" }] });
+  const doc = await api.describe();
+  await api.dispose();
+  const lane = doc.lanes[0];
+  for (const key of ["id", "provider", "label", "region", "mode", "enabled", "order"]) {
+    assert.ok(key in lane, `describe() must include ${key}`);
+  }
+  assert.deepEqual(lane.order, ["aaa", "bbb"]);
 });
