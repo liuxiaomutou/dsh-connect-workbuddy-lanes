@@ -46,8 +46,16 @@ test("the plugin exports a Config schema", { skip }, () => {
   assert.equal(mod.Config.type, "object");
 });
 
-test("Config declares exactly the lanes field", { skip }, () => {
-  assert.deepEqual(Object.keys(mod.Config.dict ?? {}), ["lanes"]);
+test("Config declares exactly the fields the card writes", { skip }, () => {
+  // Every field here must also be writable through the save route, and every field
+  // the card renders a control for must be here — otherwise the control exists but
+  // the host has nowhere to put the value.
+  assert.deepEqual(Object.keys(mod.Config.dict ?? {}).sort(), ["adoptModelPicker", "lanes"]);
+});
+
+test("both writable fields are volatile, so a save needs no restart", { skip }, () => {
+  assert.equal(mod.Config.dict.lanes.meta?.volatile, true);
+  assert.equal(mod.Config.dict.adoptModelPicker.meta?.volatile, true, "a non-volatile switch makes it unsaveable");
 });
 
 test("lanes is volatile so edits apply without a reload", { skip }, () => {

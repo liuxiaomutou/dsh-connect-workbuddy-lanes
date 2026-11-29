@@ -282,7 +282,7 @@ function mountCard(React, scopeOverride) {
     // The component resolves the scope through the same ctx on every render, so
     // the override is what the card will actually see.
     get: () => ({ get: () => scope }),
-    slots: { inject: (_n, fn) => fn(), register: (_s, c) => { component = c; return () => {}; } },
+    slots: { inject: (_n, fn) => fn(), register: (slot, c) => { if (slot && slot.name === "settings.section") component = c; return () => {}; } },
   });
   return { component, scope, result };
 }
@@ -292,8 +292,12 @@ test("the card renders the saved order as editable rows", async () => {
   const { component, scope } = mountCard(React);
   React.reset();
   const tree = await openFirstEditor(React, component, { scope });
-  const checkboxes = findAll(tree, (n) => n.type === "input" && n.props.type === "checkbox");
-  assert.equal(checkboxes.length, 2, "one checkbox per local account");
+  // Only the rows of the lane table count: the upstream-provider switch is also a
+  // checkbox, and it sits outside the table.
+  const accountCheckboxes = findAll(tree, (n) => n.type === "tr")
+    .flatMap((row) => findAll(row, (n) => n.type === "input" && n.props.type === "checkbox"));
+  assert.equal(accountCheckboxes.length, 2, "one checkbox per local account");
+  const checkboxes = accountCheckboxes;
   assert.equal(checkboxes[0].props.checked, true, "aaa is in the order");
 });
 
@@ -406,7 +410,7 @@ test("an empty configuration can create the first lane from the card", async () 
   let component;
   result.apply({
     get: () => ({ get: () => emptyScope }),
-    slots: { inject: (_n, fn) => fn(), register: (_s, c) => { component = c; return () => {}; } },
+    slots: { inject: (_n, fn) => fn(), register: (slot, c) => { if (slot && slot.name === "settings.section") component = c; return () => {}; } },
   });
   React.reset();
   const tree = await React.flush(component, { scope: emptyScope });
@@ -606,7 +610,7 @@ test("saving prefers the host endpoint, which merges beside the authoritative va
   let component;
   result.apply({
     get: () => ({ get: () => scope }),
-    slots: { inject: (_n, fn) => fn(), register: (_s, c) => { component = c; return () => {}; } },
+    slots: { inject: (_n, fn) => fn(), register: (slot, c) => { if (slot && slot.name === "settings.section") component = c; return () => {}; } },
   });
   React.reset();
   const tree = await openFirstEditor(React, component, { scope });
@@ -635,7 +639,7 @@ test("the endpoint body carries no host-computed fields", async () => {
     set: async () => true,
   };
   let component;
-  result.apply({ get: () => ({ get: () => scope }), slots: { inject: (_n, fn) => fn(), register: (_s, c) => { component = c; return () => {}; } } });
+  result.apply({ get: () => ({ get: () => scope }), slots: { inject: (_n, fn) => fn(), register: (slot, c) => { if (slot && slot.name === "settings.section") component = c; return () => {}; } } });
   React.reset();
   const tree = await openFirstEditor(React, component, { scope });
   const doneButton = findAll(tree, (n) => n.type === "button" && n.children?.includes("完成"))[0];
@@ -681,7 +685,7 @@ test("an excluded account is labelled with its reason", async () => {
     set: async () => true,
   };
   let component;
-  result.apply({ get: () => ({ get: () => scope }), slots: { inject: (_n, fn) => fn(), register: (_s, c) => { component = c; return () => {}; } } });
+  result.apply({ get: () => ({ get: () => scope }), slots: { inject: (_n, fn) => fn(), register: (slot, c) => { if (slot && slot.name === "settings.section") component = c; return () => {}; } } });
   React.reset();
   const tree = await openFirstEditor(React, component, { scope });
   const text = renderedText(tree);
@@ -735,7 +739,7 @@ test("a numeric-looking credits object shows its total", async () => {
     set: async () => true,
   };
   let component;
-  result.apply({ get: () => ({ get: () => scope }), slots: { inject: (_n, fn) => fn(), register: (_s, c) => { component = c; return () => {}; } } });
+  result.apply({ get: () => ({ get: () => scope }), slots: { inject: (_n, fn) => fn(), register: (slot, c) => { if (slot && slot.name === "settings.section") component = c; return () => {}; } } });
   React.reset();
   const tree = await openFirstEditor(React, component, { scope });
   const text = renderedText(tree);
@@ -759,7 +763,7 @@ test("an unreadable balance shows a dash, never a fabricated zero", async () => 
     set: async () => true,
   };
   let component;
-  result.apply({ get: () => ({ get: () => scope }), slots: { inject: (_n, fn) => fn(), register: (_s, c) => { component = c; return () => {}; } } });
+  result.apply({ get: () => ({ get: () => scope }), slots: { inject: (_n, fn) => fn(), register: (slot, c) => { if (slot && slot.name === "settings.section") component = c; return () => {}; } } });
   React.reset();
   const tree = await openFirstEditor(React, component, { scope });
   const text = renderedText(tree);
@@ -808,13 +812,13 @@ test("a lane that exists in the host but not in the scope is still EDITABLE", as
   // A forms service that serves NOTHING for this plugin — the failure mode.
   result.apply({
     get: (key) => (key === "configForms" ? { get: () => undefined, entries: () => [] } : undefined),
-    slots: { inject: (_n, fn) => fn(), register: (_s, c) => { component = c; return () => {}; } },
+    slots: { inject: (_n, fn) => fn(), register: (slot, c) => { if (slot && slot.name === "settings.section") component = c; return () => {}; } },
   });
   let component;
   // Re-register to capture the component (apply already ran above).
   result.apply({
     get: (key) => (key === "configForms" ? { get: () => undefined, entries: () => [] } : undefined),
-    slots: { inject: (_n, fn) => fn(), register: (_s, c) => { component = c; return () => {}; } },
+    slots: { inject: (_n, fn) => fn(), register: (slot, c) => { if (slot && slot.name === "settings.section") component = c; return () => {}; } },
   });
   React.reset();
   const tree = await openFirstEditor(React, component, {});
@@ -893,7 +897,7 @@ test("delete persists immediately, because it closes the editor", async () => {
     set: async () => true,
   };
   let component;
-  result.apply({ get: () => ({ get: () => scope }), slots: { inject: (_n, fn) => fn(), register: (_s, c) => { component = c; return () => {}; } } });
+  result.apply({ get: () => ({ get: () => scope }), slots: { inject: (_n, fn) => fn(), register: (slot, c) => { if (slot && slot.name === "settings.section") component = c; return () => {}; } } });
   React.reset();
   const tree = await openFirstEditor(React, component, { scope });
   const removeButton = findAll(tree, (n) => n.type === "button" && n.children?.includes("删除"))[0];
@@ -929,7 +933,7 @@ test("a 404 during reload is retried, not reported as 'plugin missing'", async (
     set: async () => true,
   };
   let component;
-  result.apply({ get: () => ({ get: () => scope }), slots: { inject: (_n, fn) => fn(), register: (_s, c) => { component = c; return () => {}; } } });
+  result.apply({ get: () => ({ get: () => scope }), slots: { inject: (_n, fn) => fn(), register: (slot, c) => { if (slot && slot.name === "settings.section") component = c; return () => {}; } } });
 
   React.reset();
   let tree;
@@ -959,7 +963,7 @@ test("a 500 is NOT retried — waiting cannot fix a real failure", async () => {
   const result = factory(() => React);
   const scope = { getSnapshot: () => ({ value: { lanes: [] } }), set: async () => true };
   let component;
-  result.apply({ get: () => ({ get: () => scope }), slots: { inject: (_n, fn) => fn(), register: (_s, c) => { component = c; return () => {}; } } });
+  result.apply({ get: () => ({ get: () => scope }), slots: { inject: (_n, fn) => fn(), register: (slot, c) => { if (slot && slot.name === "settings.section") component = c; return () => {}; } } });
   React.reset();
   const tree = await React.flush(component, { scope });
   assert.match(renderedText(tree), /HTTP 500/, "a 500 must be shown, not retried away");
@@ -968,4 +972,57 @@ test("a 500 is NOT retried — waiting cannot fix a real failure", async () => {
   // rather than on a global call count.
   assert.ok(statusCalls >= 1, "at least one attempt");
   assert.equal(renderedText(tree).includes("读取中"), false, "a 500 must settle, not retry forever");
+});
+
+test("the upstream-provider switch is rendered and explains its scope", async () => {
+  const React = makeReact();
+  const { component, scope } = mountCard(React);
+  React.reset();
+  const tree = await React.flush(component, { scope });
+  const text = renderedText(tree);
+  assert.match(text, /隐藏原插件的 provider/, "the switch must be labelled by its outcome");
+  assert.match(text, /不动凭据/, "the hint must say it does not touch credentials");
+  // "设置页仍然可用" only appears in the ON copy; the OFF copy explains the
+  // duplicate-entry situation instead. Both must be present in the component.
+  assert.match(text, /原插件设置/, "the switch must reference the upstream settings");
+});
+
+test("toggling the switch writes adoptModelPicker together with the lanes", async () => {
+  const React = makeReact();
+  const posted = [];
+  const factory = loadCard(async (url, init) => {
+    const target = String(url);
+    if (target.endsWith("/save")) {
+      posted.push(JSON.parse(init.body));
+      return { ok: true, status: 200, json: async () => ({ ok: true, lanes: JSON.parse(init.body).lanes }) };
+    }
+    return { ok: true, json: async () => (target.includes("/accounts") ? ACCOUNTS : STATUS) };
+  });
+  const result = factory(() => React);
+  const scope = {
+    getSnapshot: () => ({ value: { lanes: [{ id: "pool", provider: "workbuddy-pool", label: "L", region: "cn", mode: "priority", order: ["aaa"], enabled: true }] } }),
+    set: async () => true,
+  };
+  let component;
+  result.apply({ get: () => ({ get: () => scope }), slots: { inject: (_n, fn) => fn(), register: (slot, c) => { if (slot && slot.name === "settings.section") component = c; return () => {}; } } });
+  React.reset();
+  const tree = await React.flush(component, { scope });
+  // The switch is the ONLY checkbox outside the lane editor: the account checkboxes
+  // live behind 编辑, and the editor is collapsed here.
+  const checkbox = findAll(tree, (n) => n.type === "input" && n.props.type === "checkbox")[0];
+  assert.ok(checkbox !== undefined, "the switch must be an unchecked checkbox by default");
+  checkbox.props.onChange({ target: { checked: true } });
+
+  const after = await React.flush(component, { scope });
+  const doneButton = findAll(after, (n) => n.type === "button" && n.children?.includes("完成"))[0]
+    || findAll(after, (n) => n.type === "button" && n.children?.includes("编辑"))[0];
+  if (findAll(after, (n) => n.type === "button" && n.children?.includes("完成")).length === 0) {
+    await openFirstEditor(React, component, { scope });
+  }
+  const finalTree = await React.flush(component, { scope });
+  const done = findAll(finalTree, (n) => n.type === "button" && n.children?.includes("完成"))[0];
+  await done.props.onClick();
+
+  assert.equal(posted.length, 1);
+  assert.deepEqual(posted[0].adoptModelPicker, { enabled: true }, "the switch is committed with the lanes");
 });
