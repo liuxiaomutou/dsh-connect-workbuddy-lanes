@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.3.1
+
+### 修复：客户端模块没有通过 `__ModuleLoader__.load` 注册
+
+报错原文：
+
+```
+client-modules: could not load "dsh-connect-workbuddy-lanes":
+plugins/??dsh-connect-workbuddy-lanes/client.js: loaded without registering
+"dsh-connect-workbuddy-lanes" via _ModuleLoader_.load
+```
+
+**根因**：宿主不把 `lib/client/index.js` 当 ES 模块执行。它把文件当浏览器脚本取回，
+然后要求脚本**同步调用** `window.__ModuleLoader__.load({ id, factory })`。我写的是普通
+ESM（`export const name` / `export function apply`），模块加载完成但从不注册，于是
+卡片永远不出现。
+
+**修法**：改成宿主期望的形状 —— 外层是 `window.__ModuleLoader__.load({ id, factory })`，
+factory 内部是 CommonJS 风格（`module.exports` 承载插件表，`require("react")` 拿 React），
+结束时 `return module.exports`。
+
+现在请求的模块只有 `react` 一个 —— 多要任何一个宿主没有的模块，加载期就会失败，
+结果同样是「卡片不出现」。
+
+### 测试
+
+新增 `test/client-loader.test.js` 5 项。用 Node 的 `vm` 按**浏览器脚本**求值，
+桩掉 `window.__ModuleLoader__`，断言：只调用一次 load、id 正确、factory 返回的插件表
+含 name/inject/apply、只 require 了 react、apply 能注册 `settings.section`、
+slots 缺失时返回 no-op disposer 而不是抛。
+
+做过变异验证：把客户端换回 ESM 写法，5 项全红。
+
+全套 91 项。
 ## 0.3.0
 
 ### 新增设置界面

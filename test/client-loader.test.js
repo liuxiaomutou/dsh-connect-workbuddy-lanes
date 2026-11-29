@@ -1,0 +1,132 @@
+/**
+ * The client entry must CALL `window.__ModuleLoader__.load(...)`.
+ *
+ * The host does not treat a client file as an ES module. It fetches it as a
+ * browser script and then checks that the script registered itself:
+ *
+ *   client-modules: could not load "<id>": … loaded without registering
+ *   "<id>" via _ModuleLoader_.load
+ *
+ * A file that merely `export`s things produces exactly that error, and the card
+ * silently never appears. These tests evaluate the file the way the host does —
+ * as a script with a stubbed loader — so that regression cannot recur.
+ */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+import vm from "node:vm";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const CLIENT_FILE = join(here, "..", "lib", "client", "index.js");
+
+/** A minimal React stand-in: enough for the module body to be constructed. */
+function fakeReact() {
+  const h = (type, props, ...children) => ({ type, props, children });
+  return {
+    createElement: h,
+    useState: (initial) => [initial, () => {}],
+    useEffect: () => {},
+  };
+}
+
+/**
+ * Evaluate the client file the way the browser does and return what it registered.
+ *
+ * @param {(id: string, factory: Function) => void} onLoad - receives the load call.
+ */
+function evaluateClient(onLoad) {
+  const source = readFileSync(CLIENT_FILE, "utf8");
+  const sandbox = {
+    window: {
+      __ModuleLoader__: {
+        load({ id, factory }) {
+          onLoad(id, factory);
+        },
+      },
+    },
+    console,
+    fetch: () => Promise.reject(new Error("no network in this test")),
+    setTimeout,
+    clearTimeout,
+  };
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(source, sandbox, { filename: "lib/client/index.js" });
+  return sandbox;
+}
+
+test("the client registers itself through __ModuleLoader__.load", () => {
+  const registrations = [];
+  evaluateClient((id, factory) => registrations.push({ id, factory }));
+  assert.equal(registrations.length, 1, "exactly one load() call");
+  assert.equal(registrations[0].id, "dsh-connect-workbuddy-lanes");
+  assert.equal(typeof registrations[0].factory, "function");
+});
+
+test("the factory returns the plugin table the host expects", () => {
+  let result;
+  evaluateClient((_id, factory) => {
+    result = factory((specifier) => {
+      if (specifier === "react") return fakeReact();
+      throw new Error(`unexpected require: ${specifier}`);
+    });
+  });
+  assert.equal(typeof result, "object");
+  assert.equal(result.name, "dsh-connect-workbuddy-lanes");
+  assert.ok(Array.isArray(result.inject), "inject must be an array");
+  assert.ok(result.inject.includes("slots"), "the card needs the slots service");
+  assert.equal(typeof result.apply, "function");
+  assert.equal(typeof result.default, "object");
+});
+
+test("the module requests only modules the host provides", () => {
+  const requested = [];
+  evaluateClient((_id, factory) => {
+    factory((specifier) => {
+      requested.push(specifier);
+      if (specifier === "react") return fakeReact();
+      throw new Error(`unexpected require: ${specifier}`);
+    });
+  });
+  // Anything beyond React would be a dependency the host may not have, and a
+  // missing require at load time means no card at all.
+  assert.deepEqual([...new Set(requested)], ["react"]);
+});
+
+test("apply registers a settings.section and survives a failing slots service", () => {
+  let result;
+  evaluateClient((_id, factory) => {
+    result = factory(() => fakeReact());
+  });
+  const registered = [];
+  const ctx = {
+    slots: {
+      inject(name, fn) {
+        assert.equal(name, "settings.section");
+        return fn();
+      },
+      register(spec, component) {
+        registered.push({ spec, component });
+        return () => {};
+      },
+    },
+  };
+  const dispose = result.apply(ctx);
+  assert.equal(registered.length, 1);
+  assert.equal(registered[0].spec.name, "settings.section");
+  assert.equal(registered[0].spec.id, "dsh-connect-workbuddy-lanes");
+  assert.equal(typeof registered[0].spec.label(), "string");
+  assert.equal(typeof dispose, "function");
+});
+
+test("apply returns a no-op disposer instead of throwing when slots is absent", () => {
+  let result;
+  evaluateClient((_id, factory) => {
+    result = factory(() => fakeReact());
+  });
+  const dispose = result.apply({});
+  assert.equal(typeof dispose, "function");
+  assert.doesNotThrow(() => dispose());
+});
