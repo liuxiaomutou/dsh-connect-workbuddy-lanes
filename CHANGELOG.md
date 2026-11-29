@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.16.2
+
+### 修复：开关勾了没反应
+
+两处都断了：
+
+1. **写入后没有执行。** `applyAdopt()` 才是真正去改原插件 `regions.<region>.enabled` 的函数，
+   它只在**挂载时**调用一次。保存路由只把 `adoptModelPicker.enabled` 存进本插件的配置，然后
+   就结束了 —— 存下一个意图，没人执行。现在保存后立即调用 `applyAdopt()`，实测
+   `enabled: true → false`，日志出现 `withdrew the upstream WorkBuddy provider for cn`。
+
+2. **配置文件里根本没有这个字段。** 0.16.1 装上后 `cordis.patch.yml` 里 `adoptModelPicker`
+   仍是 0 处，因为当时 `applyAdopt` 没被调用、写入路径也没验证过端到端。现在一次 `mutate`
+   同时写 `lanes` 与 `adoptModelPicker`，并紧接着应用。
+
+### 修复：积分面板仍然没有
+
+两个错误叠加：
+
+1. **注册错了槽位。** 只注册了 `conversation.composer.dock`（输入框下方那条），而用户说的
+   「WB CN · 积分」是**发送按钮旁边**那个 chip —— `conversation.input.right`。现在两个槽位
+   都注册，同一组件，宿主渲染哪个都能看到真实数据。
+
+2. **槽位 spec 缺 `position`。** list 槽位用 `position` 决定条目落点；没有它的组件没有槽位语义。
+   现在按槽位分别传 `composer` / `stats`（与原插件一致）。
+
+顺带：读数在 fetch 完成前也**必然画出文字**（lane 名）。之前 loading 时返回 `null`，看起来
+和"根本没注册"一模一样 —— 这正是这个功能反复"没有"的观感来源。
+
+### 测试
+
+新增 `composer-slots` 4 项：必须注册到 `conversation.input.right`、每个读数都带 `position`、
+fetch 未完成时也渲染可见文字、槽位 id 唯一。全套 184 项。
 ## 0.16.1
 
 ### 修复：每次请求都 500「sessionConversationIdEnabled is not a function」
