@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.5.0
+
+### 修复：没有导出 `Config` schema，宿主因此不提供可编辑表单
+
+这是「看不到设置入口 / 改了没反应」的根因。
+
+卡片不自己存数据，它通过宿主的 `configForms` 服务写。而那个服务**只为声明了
+schema 的插件**提供 namespace：插件没导出 `Config`，namespace 就是不可见的，
+`forms.get(ns)` 返回 `undefined`，卡片只能静默降级成只读。
+
+现在导出 `Config`（schemastery，和原插件同一套）：
+
+```js
+export const Config = z.object({
+  lanes: z.array(laneSchema).default([]).description(...).volatile(),
+});
+```
+
+**为什么 `lanes` 必须 `.volatile()`**：DSH 只允许热改 volatile 路径
+（`isVolatilePath`，dsh-settings）。非 volatile 字段会接受写入但要求重启，表现
+就是"点了保存什么都没变"。
+
+**为什么内部字段不能再标 volatile**：`validateVolatileSchema` 会抛
+「volatile fields require a fixed object path without an enclosing volatile
+field」—— 嵌套 volatile 会让整个 schema 失效，宿主照样不提供表单。
+
+### 验证方式
+
+测试里**照抄了宿主的 `volatileForm` 算法**（dsh-settings/lib/index.js:122）并断言它对
+本 schema 返回 `{ lanes: <array> }`。这个函数返回 `undefined` 就意味着"没有任何可
+编辑字段"，所以它是最接近"宿主会不会给我表单"的可离线断言。
+
+新增 `test/config-schema.test.js` 6 项：导出存在、只有 `lanes` 一个字段、
+`lanes` 是 volatile、`volatileForm` 能投影出可编辑数组、lane 对象声明了卡片会写的
+全部 8 个字段、内部字段没有重复标 volatile。
+
+全套 105 项，真实上游环境 0 跳过 EXIT=0。
 ## 0.4.0
 
 ### 新增：卡片可编辑（每条 lane 的账号参与、顺序、mode、pinned）
