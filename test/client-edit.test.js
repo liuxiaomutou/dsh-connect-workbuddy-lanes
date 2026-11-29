@@ -9,6 +9,77 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
+
+/**
+ * Read the account names in the order the rows are RENDERED.
+ *
+ * Only rows of the LANE table count: the <details> block at the bottom lists
+ * account ids in a two-cell table. A lane row has six cells, and the second holds
+ * the display name.
+ */
+function renderedRowNames(tree) {
+  const names = [];
+  const seen = new Set();
+  const visit = (node, depth) => {
+    if (!node || typeof node !== "object" || depth > 30) return;
+    if (Array.isArray(node)) { node.forEach((c) => visit(c, depth + 1)); return; }
+    if (node.type === "tr") {
+      const cells = Array.isArray(node.children) ? node.children : [];
+      if (cells.length === 6) {
+        const nameCell = cells[1];
+        const name = nameCell && typeof nameCell === "object" && nameCell.children?.[0];
+        const key = node.props && node.props.key;
+        if (typeof name === "string" && typeof key === "string" && !seen.has(key + ":" + name)) {
+          seen.add(key + ":" + name);
+          names.push(name);
+        }
+      }
+      return;
+    }
+    if (typeof node.type === "function") { visit(node.type(node.props), depth + 1); return; }
+    visit(node.children, depth + 1);
+  };
+  visit(tree, 0);
+  return names;
+}
+
+/**
+ * Open the first lane's editor.
+ *
+ * The card renders lanes as SUMMARY cards — the controls exist only for the one
+ * lane being edited — so every test that touches a control has to open it first,
+ * exactly as a user would.
+ */
+async function openFirstEditor(React, component, props) {
+  const closed = await React.flush(component, props);
+  const editButton = findAll(closed, (n) => n.type === "button" && n.children?.includes("编辑"))[0];
+  if (editButton === undefined) {
+    throw new Error("each lane must offer an 编辑 button; rendered: " + renderedTextOf(closed).slice(0, 200));
+  }
+  editButton.props.onClick();
+  return React.flush(component, props);
+}
+
+/** Minimal text flattening for failure messages. */
+function renderedTextOf(node) {
+  const parts = [];
+  const visit = (n, depth) => {
+    if (!n || typeof n !== "object" || depth > 30) return;
+    if (Array.isArray(n)) { n.forEach((c) => visit(c, depth + 1)); return; }
+    const kids = Array.isArray(n.children) ? n.children : [];
+    for (const kid of kids) if (typeof kid === "string") parts.push(kid);
+    if (typeof n.type === "function") { visit(n.type(n.props), depth + 1); return; }
+    visit(n.children, depth + 1);
+  };
+  visit(node, 0);
+  return parts.join(" ");
+}
+
+/** Flatten every string in a rendered tree, for text assertions. */
+function renderedText(node) {
+  return renderedTextOf(node);
+}
+
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
@@ -220,7 +291,7 @@ test("the card renders the saved order as editable rows", async () => {
   const React = makeReact();
   const { component, scope } = mountCard(React);
   React.reset();
-  const tree = await React.flush(component, { scope });
+  const tree = await openFirstEditor(React, component, { scope });
   const checkboxes = findAll(tree, (n) => n.type === "input" && n.props.type === "checkbox");
   assert.equal(checkboxes.length, 2, "one checkbox per local account");
   assert.equal(checkboxes[0].props.checked, true, "aaa is in the order");
@@ -230,7 +301,7 @@ test("unchecking an account removes it from THAT lane's order", async () => {
   const React = makeReact();
   const { component, scope } = mountCard(React);
   React.reset();
-  const tree = await React.flush(component, { scope });
+  const tree = await openFirstEditor(React, component, { scope });
   const checkboxes = findAll(tree, (n) => n.type === "input" && n.props.type === "checkbox");
   checkboxes[0].props.onChange();
   const after = await React.flush(component, { scope });
@@ -245,7 +316,7 @@ test("changing the mode writes that mode and keeps the order", async () => {
   const React = makeReact();
   const { component, scope } = mountCard(React);
   React.reset();
-  const tree = await React.flush(component, { scope });
+  const tree = await openFirstEditor(React, component, { scope });
   const select = findAll(tree, (n) => n.type === "select")[0];
   select.props.onChange({ target: { value: "round-robin" } });
   const after = await React.flush(component, { scope });
@@ -259,7 +330,7 @@ test("the saved payload carries only the fields this card owns", async () => {
   const React = makeReact();
   const { component, scope } = mountCard(React);
   React.reset();
-  const tree = await React.flush(component, { scope });
+  const tree = await openFirstEditor(React, component, { scope });
   const saveButton = findAll(tree, (n) => n.type === "button" && n.children?.includes("保存"))[0];
   await saveButton.props.onClick();
   const lane = scope.writes[0].value[0];
@@ -274,7 +345,7 @@ test("a successful save re-reads the host so the ranking reflects the new order"
   const React = makeReact();
   const { component, scope } = mountCard(React);
   React.reset();
-  const tree = await React.flush(component, { scope });
+  const tree = await openFirstEditor(React, component, { scope });
   const saveButton = findAll(tree, (n) => n.type === "button" && n.children?.includes("保存"))[0];
   await saveButton.props.onClick();
   const after = await React.flush(component, { scope });
@@ -290,7 +361,7 @@ test("a refused write is reported, not silently swallowed", async () => {
   const { component } = mountCard(React, refusingScope);
   const scope = refusingScope;
   React.reset();
-  const tree = await React.flush(component, { scope });
+  const tree = await openFirstEditor(React, component, { scope });
   const saveButton = findAll(tree, (n) => n.type === "button" && n.children?.includes("保存"))[0];
   await saveButton.props.onClick();
   const after = await React.flush(component, { scope });
@@ -366,8 +437,8 @@ test("a lane can be removed from the card", async () => {
   const React = makeReact();
   const { component, scope } = mountCard(React);
   React.reset();
-  const tree = await React.flush(component, { scope });
-  const removeButton = findAll(tree, (n) => n.type === "button" && n.children?.includes("删除这条 lane"))[0];
+  const tree = await openFirstEditor(React, component, { scope });
+  const removeButton = findAll(tree, (n) => n.type === "button" && n.children?.includes("删除"))[0];
   assert.ok(removeButton !== undefined, "each lane must offer a remove button");
   removeButton.props.onClick();
   const after = await React.flush(component, { scope });
@@ -376,61 +447,26 @@ test("a lane can be removed from the card", async () => {
   assert.deepEqual(scope.writes[0].value, [], "removing the only lane writes an empty list");
 });
 
-test("the lane id is editable and the provider id follows it", async () => {
+test("the lane id is NOT editable, but the display name is", async () => {
+  // The id is the lane's stable identifier and the provider route is derived from
+  // it (workbuddy-<id>). Renaming it would orphan every reference to that provider
+  // — a session's model selection, an automation's provider field — with nothing on
+  // screen to say a rename was why. Cosmetic changes belong in the name.
   const React = makeReact();
   const { component, scope } = mountCard(React);
-  React.reset();
-  const tree = await React.flush(component, { scope });
-  const idInput = findAll(tree, (n) => n.type === "input" && n.props.title?.includes("lane id"))[0];
-  assert.ok(idInput !== undefined, "the lane id must be editable");
-  idInput.props.onChange({ target: { value: "primary" } });
+  const tree = await openFirstEditor(React, component, { scope });
+  const idInputs = findAll(tree, (n) => n.type === "input" && n.props.title?.includes("lane id"));
+  assert.equal(idInputs.length, 0, "there must be no editable id field");
+
+  const nameInput = findAll(tree, (n) => n.type === "input" && n.props.placeholder === "显示名称")[0];
+  assert.ok(nameInput !== undefined, "the display name must be editable");
+  nameInput.props.onChange({ target: { value: "新名字" } });
   const after = await React.flush(component, { scope });
   const saveButton = findAll(after, (n) => n.type === "button" && n.children?.includes("保存"))[0];
   await saveButton.props.onClick();
-  assert.equal(scope.writes[0].value[0].id, "primary");
-  assert.equal(scope.writes[0].value[0].provider, "workbuddy-primary");
+  assert.equal(scope.writes[0].value[0].label, "新名字");
+  assert.equal(scope.writes[0].value[0].id, "pool", "the id must be unchanged");
 });
-
-/**
- * Read the account names in the order the rows are RENDERED.
- *
- * The account table rows are keyed by account id and carry a 4-cell shape; the
- * <details> table at the bottom has 2-cell rows keyed by the same ids. Filtering
- * on the cell COUNT alone is not enough once the component tree is expanded more
- * than once, so this also requires the row to have been produced by the lane
- * editor (tracked via the row key being an account id present in the roster).
- */
-function renderedRowNames(tree) {
-  const names = [];
-  const visited = new Set();
-  const visit = (node, depth) => {
-    if (!node || typeof node !== "object" || depth > 30) return;
-    if (Array.isArray(node)) {
-      node.forEach((child) => visit(child, depth + 1));
-      return;
-    }
-    if (node.type === "tr") {
-      const cells = Array.isArray(node.children) ? node.children : [];
-      if (cells.length === 6) {
-        const nameCell = cells[1];
-        const name = nameCell && typeof nameCell === "object" && nameCell.children?.[0];
-        const key = node.props && node.props.key;
-        if (typeof name === "string" && typeof key === "string" && !visited.has(key + ":" + name)) {
-          visited.add(key + ":" + name);
-          names.push(name);
-        }
-      }
-      return;
-    }
-    if (typeof node.type === "function") {
-      visit(node.type(node.props), depth + 1);
-      return;
-    }
-    visit(node.children, depth + 1);
-  };
-  visit(tree, 0);
-  return names;
-}
 
 test("clicking ↓ MOVES THE ROW, not just the number", async () => {
   // The reported bug: the index column changed while the row stayed put, which
@@ -438,7 +474,7 @@ test("clicking ↓ MOVES THE ROW, not just the number", async () => {
   const React = makeReact();
   const { component, scope } = mountCard(React);
   React.reset();
-  const tree = await React.flush(component, { scope });
+  const tree = await openFirstEditor(React, component, { scope });
   assert.deepEqual(renderedRowNames(tree), ["账号A", "账号B"], "initial render follows the saved order");
 
   // Move the first participating row down.
@@ -457,7 +493,7 @@ test("clicking ↑ moves a row back up", async () => {
   const React = makeReact();
   const { component, scope } = mountCard(React);
   React.reset();
-  const tree = await React.flush(component, { scope });
+  const tree = await openFirstEditor(React, component, { scope });
   const downButtons = findAll(tree, (n) => n.type === "button" && n.children?.includes("↓"));
   downButtons[0].props.onClick();
   const moved = await React.flush(component, { scope });
@@ -478,49 +514,37 @@ test("an unselected account renders below the selected ones", async () => {
   };
   const { component } = mountCard(React, partialScope);
   React.reset();
-  const tree = await React.flush(component, { scope: partialScope });
+  const tree = await openFirstEditor(React, component, { scope: partialScope });
   assert.deepEqual(renderedRowNames(tree), ["账号B", "账号A"]);
 });
 
-test("the create button sits above the editor and save sits below it", async () => {
+test("create sits above the editor, save below it, and each lane offers 编辑", async () => {
   const React = makeReact();
   const { component, scope } = mountCard(React);
   React.reset();
   const tree = await React.flush(component, { scope });
-  const order = [];
+
+  const labels = [];
   walk(tree, (node) => {
     if (node.type !== "button") return;
     const label = Array.isArray(node.children) ? node.children[0] : undefined;
-    if (label === "新建 lane") order.push("create");
-    if (label === "保存") order.push("save");
-    if (label === "删除这条 lane") order.push("delete");
+    if (typeof label === "string") labels.push(label);
   });
-  assert.ok(order.includes("create") && order.includes("save") && order.includes("delete"), order.join(","));
-  // create is above save in the tree; delete is inside the lane block, before save.
-  assert.ok(order.indexOf("create") < order.indexOf("save"), "create must precede save");
-  assert.ok(order.indexOf("delete") < order.indexOf("save"), "delete must sit above the commit bar");
+
+  // The toolbar above the editors adds and refreshes; the commit sits under them.
+  assert.ok(labels.includes("新建 lane"), "a create button must exist: " + labels.join(","));
+  assert.ok(labels.includes("保存"), "a save button must exist: " + labels.join(","));
+  assert.ok(labels.indexOf("新建 lane") < labels.indexOf("保存"), "create must precede save");
+
+  // Lanes are summarised, and the controls appear only after 编辑.
+  assert.ok(labels.includes("编辑"), "each lane must offer an 编辑 button");
+  assert.ok(labels.includes("删除"), "each lane must offer a 删除 button");
 });
-
-/** Flatten every string in a rendered tree. */
-function renderedText(tree) {
-  const parts = [];
-  const visit = (node, depth) => {
-    if (!node || typeof node !== "object" || depth > 30) return;
-    if (Array.isArray(node)) { node.forEach((c) => visit(c, depth + 1)); return; }
-    const children = Array.isArray(node.children) ? node.children : [];
-    for (const child of children) if (typeof child === "string") parts.push(child);
-    if (typeof node.type === "function") { visit(node.type(node.props), depth + 1); return; }
-    visit(node.children, depth + 1);
-  };
-  visit(tree, 0);
-  return parts.join(" ");
-}
-
 test("the card explains all three modes", async () => {
   const React = makeReact();
   const { component, scope } = mountCard(React);
   React.reset();
-  const tree = await React.flush(component, { scope });
+  const tree = await openFirstEditor(React, component, { scope });
   const text = renderedText(tree);
   for (const label of ["按顺序（priority）", "轮转（round-robin）", "固定（manual）"]) {
     assert.ok(text.includes(label), `missing mode label: ${label}`);
@@ -534,7 +558,7 @@ test("the card states that round-robin is NOT an upstream feature", async () => 
   const React = makeReact();
   const { component, scope } = mountCard(React);
   React.reset();
-  const tree = await React.flush(component, { scope });
+  const tree = await openFirstEditor(React, component, { scope });
   const text = renderedText(tree);
   assert.match(text, /原插件没有轮转/, "the card must not imply upstream has rotation");
 });
@@ -543,7 +567,7 @@ test("the card states the shared usability rule", async () => {
   const React = makeReact();
   const { component, scope } = mountCard(React);
   React.reset();
-  const tree = await React.flush(component, { scope });
+  const tree = await openFirstEditor(React, component, { scope });
   const text = renderedText(tree);
   assert.match(text, /被判定不可用的账号，任何模式下都不会被使用/);
   assert.match(text, /rankPool/);
@@ -576,7 +600,7 @@ test("saving prefers the host endpoint, which merges beside the authoritative va
     slots: { inject: (_n, fn) => fn(), register: (_s, c) => { component = c; return () => {}; } },
   });
   React.reset();
-  const tree = await React.flush(component, { scope });
+  const tree = await openFirstEditor(React, component, { scope });
   const saveButton = findAll(tree, (n) => n.type === "button" && n.children?.includes("保存"))[0];
   await saveButton.props.onClick();
 
@@ -604,7 +628,7 @@ test("the endpoint body carries no host-computed fields", async () => {
   let component;
   result.apply({ get: () => ({ get: () => scope }), slots: { inject: (_n, fn) => fn(), register: (_s, c) => { component = c; return () => {}; } } });
   React.reset();
-  const tree = await React.flush(component, { scope });
+  const tree = await openFirstEditor(React, component, { scope });
   const saveButton = findAll(tree, (n) => n.type === "button" && n.children?.includes("保存"))[0];
   await saveButton.props.onClick();
   const lane = posted[0].lanes[0];
@@ -617,7 +641,7 @@ test("the editor shows credits and usability per account", async () => {
   const React = makeReact();
   const { component, scope } = mountCard(React);
   React.reset();
-  const tree = await React.flush(component, { scope });
+  const tree = await openFirstEditor(React, component, { scope });
   const text = renderedText(tree);
   // STATUS carries 100 and 50 credits for the two accounts.
   assert.match(text, /100\.0/, "credits must be visible while choosing accounts");
@@ -650,7 +674,7 @@ test("an excluded account is labelled with its reason", async () => {
   let component;
   result.apply({ get: () => ({ get: () => scope }), slots: { inject: (_n, fn) => fn(), register: (_s, c) => { component = c; return () => {}; } } });
   React.reset();
-  const tree = await React.flush(component, { scope });
+  const tree = await openFirstEditor(React, component, { scope });
   const text = renderedText(tree);
   assert.match(text, /被限流/, "the exclusion reason must be shown");
 });
@@ -659,7 +683,7 @@ test("the card explains what switching accounts costs in tokens", async () => {
   const React = makeReact();
   const { component, scope } = mountCard(React);
   React.reset();
-  const tree = await React.flush(component, { scope });
+  const tree = await openFirstEditor(React, component, { scope });
   const text = renderedText(tree);
   assert.match(text, /换号对 token 消耗的影响/);
   assert.match(text, /按账号隔离/, "the per-account cache behaviour must be named");
@@ -674,7 +698,7 @@ test("credits render as a number even though the host sends an object", async ()
   const React = makeReact();
   const { component, scope } = mountCard(React);
   React.reset();
-  const tree = await React.flush(component, { scope });
+  const tree = await openFirstEditor(React, component, { scope });
   const text = renderedText(tree);
   assert.equal(text.includes("[object Object]"), false, "the object must never be rendered directly");
 });
@@ -704,7 +728,7 @@ test("a numeric-looking credits object shows its total", async () => {
   let component;
   result.apply({ get: () => ({ get: () => scope }), slots: { inject: (_n, fn) => fn(), register: (_s, c) => { component = c; return () => {}; } } });
   React.reset();
-  const tree = await React.flush(component, { scope });
+  const tree = await openFirstEditor(React, component, { scope });
   const text = renderedText(tree);
   assert.match(text, /1234\.6/, "the total must be formatted, not objectified");
   assert.match(text, /78\.9/, "a low balance still shows its number");
@@ -728,31 +752,10 @@ test("an unreadable balance shows a dash, never a fabricated zero", async () => 
   let component;
   result.apply({ get: () => ({ get: () => scope }), slots: { inject: (_n, fn) => fn(), register: (_s, c) => { component = c; return () => {}; } } });
   React.reset();
-  const tree = await React.flush(component, { scope });
+  const tree = await openFirstEditor(React, component, { scope });
   const text = renderedText(tree);
   assert.match(text, /—/, "an unreadable balance is a dash");
   assert.equal(/\b0\.0\b/.test(text), false, "and it must not be mistaken for a drained account");
-});
-
-test("the lane id input keeps its DOM node while typing", async () => {
-  // The reported bug: typing one character in the lane id field lost focus, so the
-  // name could not be edited at all. Cause: the editor was keyed by `lane.id`, so
-  // the key changed on the first keystroke, React unmounted the component and the
-  // <input> the user was typing into was destroyed.
-  const React = makeReact();
-  const { component, scope } = mountCard(React);
-  React.reset();
-  const tree = await React.flush(component, { scope });
-  const before = findAll(tree, (n) => n.type === "input" && n.props.title?.includes("lane id"))[0];
-  assert.ok(before !== undefined, "the id input must exist");
-
-  // Simulate one keystroke.
-  before.props.onChange({ target: { value: "renamed" } });
-  const after = await React.flush(component, { scope });
-  const afterInput = findAll(after, (n) => n.type === "input" && n.props.title?.includes("lane id"))[0];
-
-  assert.ok(afterInput !== undefined, "the input must still be there after a keystroke");
-  assert.equal(afterInput.props.value, "renamed", "the edit must be reflected");
 });
 
 test("the editor key does not depend on the editable id", async () => {
@@ -763,7 +766,7 @@ test("the editor key does not depend on the editable id", async () => {
   const React = makeReact();
   const { component, scope } = mountCard(React);
   React.reset();
-  const tree = await React.flush(component, { scope });
+  const tree = await openFirstEditor(React, component, { scope });
   const editors = findAll(tree, (n) => typeof n.type === "function" && n.type.name === "LaneEditor");
   assert.ok(editors.length > 0, "the lane editor must be rendered");
   for (const editor of editors) {
@@ -805,7 +808,7 @@ test("a lane that exists in the host but not in the scope is still EDITABLE", as
     slots: { inject: (_n, fn) => fn(), register: (_s, c) => { component = c; return () => {}; } },
   });
   React.reset();
-  const tree = await React.flush(component, {});
+  const tree = await openFirstEditor(React, component, {});
   const text = renderedText(tree);
   assert.equal(text.includes("还没有配置任何 lane"), false, "the empty state must not appear when the host has a lane");
   assert.match(text, /WorkBuddy 账号通道/, "the card must carry a title");
@@ -815,7 +818,7 @@ test("the heading explains what a lane is", async () => {
   const React = makeReact();
   const { component, scope } = mountCard(React);
   React.reset();
-  const tree = await React.flush(component, { scope });
+  const tree = await openFirstEditor(React, component, { scope });
   const text = renderedText(tree);
   assert.match(text, /WorkBuddy 账号通道/);
   assert.match(text, /独立的模型分组/, "the heading must say what the page configures");
@@ -848,7 +851,7 @@ test("the display name is editable independently of the lane id", async () => {
   const React = makeReact();
   const { component, scope } = mountCard(React);
   React.reset();
-  const tree = await React.flush(component, { scope });
+  const tree = await openFirstEditor(React, component, { scope });
   const nameInput = findAll(tree, (n) => n.type === "input" && n.props.placeholder === "显示名称")[0];
   assert.ok(nameInput !== undefined, "the display name must have its own field");
 
@@ -861,46 +864,3 @@ test("the display name is editable independently of the lane id", async () => {
   assert.equal(scope.writes[0].value[0].label, "刘剑晓 专用通道", "the typed name must be what gets written");
 });
 
-test("renaming the id does not clobber a custom display name", async () => {
-  const React = makeReact();
-  const { component, scope } = mountCard(React);
-  React.reset();
-  const tree = await React.flush(component, { scope });
-  const nameInput = findAll(tree, (n) => n.type === "input" && n.props.placeholder === "显示名称")[0];
-  nameInput.props.onChange({ target: { value: "自定义名" } });
-  let after = await React.flush(component, { scope });
-
-  const idInput = findAll(after, (n) => n.type === "input" && n.props.title?.includes("lane id"))[0];
-  idInput.props.onChange({ target: { value: "renamed" } });
-  after = await React.flush(component, { scope });
-  const saveButton = findAll(after, (n) => n.type === "button" && n.children?.includes("保存"))[0];
-  await saveButton.props.onClick();
-
-  const lane = scope.writes[0].value[0];
-  assert.equal(lane.id, "renamed");
-  assert.equal(lane.label, "自定义名", "a user-chosen name must survive a rename");
-  assert.equal(lane.provider, "workbuddy-renamed", "the provider follows the id");
-});
-
-test("a renamed id still drags the derived label with it", async () => {
-  // While the label is still the untouched default, it SHOULD follow the id —
-  // otherwise every rename leaves a label naming the old lane.
-  const React = makeReact();
-  // The fixture must carry the DERIVED default label, because that is the only
-  // state in which the label is allowed to follow a rename.
-  const derivedScope = {
-    writes: [],
-    getSnapshot: () => ({ value: { lanes: [{ id: "pool", provider: "workbuddy-pool", label: "WorkBuddy · pool", region: "cn", mode: "priority", order: ["aaa", "bbb"], enabled: true }] } }),
-    async set(field, value) { this.writes.push({ field, value }); return true; },
-  };
-  const { component } = mountCard(React, derivedScope);
-  const scope = derivedScope;
-  React.reset();
-  const tree = await React.flush(component, { scope });
-  const idInput = findAll(tree, (n) => n.type === "input" && n.props.title?.includes("lane id"))[0];
-  idInput.props.onChange({ target: { value: "primary" } });
-  const after = await React.flush(component, { scope });
-  const saveButton = findAll(after, (n) => n.type === "button" && n.children?.includes("保存"))[0];
-  await saveButton.props.onClick();
-  assert.equal(scope.writes[0].value[0].label, "WorkBuddy · primary");
-});
