@@ -1,5 +1,51 @@
 # Changelog
 
+## 0.16.4
+
+### 修复：输入框旁始终没有积分读数
+
+根因是**注册时机**，不是数据。
+
+原来的写法是先 `fetch("/status")`、在 `.then()` 里按取到的 lane 逐条注册槽位。但宿主只在
+`apply` 执行期间接受注册——`fetch` 一定晚于它返回，所以那次注册**从来没被看见**，页面上
+自然什么都没有。
+
+上游对它的同类芯片写得很清楚：
+
+> Registration is unconditional; the gate reads the Host's modelSelection projection
+> and returns null for every other provider.
+
+现在照这个规则改：
+
+1. **`apply` 里同步、无条件**注册两个槽位（`conversation.input.right` + `conversation.composer.dock`），
+   每个槽位只有**一个**组件，不再按 lane 循环。
+2. 组件自己拉 `/status` 并渲染**所有** lane，所以新增 lane 不需要重新注册。
+
+### 芯片上带 provider
+
+`WB CN · pool · 1,856` —— 两个 lane 显示名相近时，provider 是唯一能区分它们的字段。
+
+### 顺带修掉两处会让余额变空的问题
+
+- `wouldServe` 为 `null`（宿主还没排完序）时回退到「第一个可用账号」，之前严格按它筛选会让
+  余额变成 `undefined`，于是芯片写「0 个账号」而下面的表里明明有四行。
+- `credits` 的数字/对象两种形状都读。
+
+### 测试
+
+新增 `readout-registration` 6 项，全部断言渲染文本：
+
+- 两个槽位在 `apply` 返回前就已注册（这条正是回归点）
+- 每条 lane 一个芯片，空 lane 也列出
+- 芯片带 provider
+- 数字形状的 `credits` 渲染成余额
+- 有账号的 lane 有数字、空 lane 写「0 个账号」
+
+> 写这批测试时踩了一个自己的坑，记在这里：槽位注册的是**包装函数**，它只返回
+> `createElement(LaneReadouts, …)`，不跑 hook。测试必须解出 `.type` 再调用，否则 effect 不触发、
+> fetch 不发生，所有断言都停在 loading——看起来像产品坏了，其实是 harness 没渲染到内层。
+
+全套 193 项。
 ## 0.16.3
 
 ### 修复：积分面板显示「0 个账号」，读不到余额
