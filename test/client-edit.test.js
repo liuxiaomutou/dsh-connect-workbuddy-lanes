@@ -715,3 +715,42 @@ test("an unreadable balance shows a dash, never a fabricated zero", async () => 
   assert.match(text, /—/, "an unreadable balance is a dash");
   assert.equal(/\b0\.0\b/.test(text), false, "and it must not be mistaken for a drained account");
 });
+
+test("the lane id input keeps its DOM node while typing", async () => {
+  // The reported bug: typing one character in the lane id field lost focus, so the
+  // name could not be edited at all. Cause: the editor was keyed by `lane.id`, so
+  // the key changed on the first keystroke, React unmounted the component and the
+  // <input> the user was typing into was destroyed.
+  const React = makeReact();
+  const { component, scope } = mountCard(React);
+  React.reset();
+  const tree = await React.flush(component, { scope });
+  const before = findAll(tree, (n) => n.type === "input" && n.props.title?.includes("lane id"))[0];
+  assert.ok(before !== undefined, "the id input must exist");
+
+  // Simulate one keystroke.
+  before.props.onChange({ target: { value: "renamed" } });
+  const after = await React.flush(component, { scope });
+  const afterInput = findAll(after, (n) => n.type === "input" && n.props.title?.includes("lane id"))[0];
+
+  assert.ok(afterInput !== undefined, "the input must still be there after a keystroke");
+  assert.equal(afterInput.props.value, "renamed", "the edit must be reflected");
+});
+
+test("the editor key does not depend on the editable id", async () => {
+  // A structural check on the same bug: the element that wraps the editor must be
+  // keyed by something that survives a rename. Asserting on the rendered shape
+  // rather than on a source string means a future refactor cannot satisfy this by
+  // accident.
+  const React = makeReact();
+  const { component, scope } = mountCard(React);
+  React.reset();
+  const tree = await React.flush(component, { scope });
+  const editors = findAll(tree, (n) => typeof n.type === "function" && n.type.name === "LaneEditor");
+  assert.ok(editors.length > 0, "the lane editor must be rendered");
+  for (const editor of editors) {
+    const key = editor.props?.key;
+    assert.equal(typeof key === "string" && key.includes("pool"), false,
+      `the editor key must not be the lane id (got ${String(key)})`);
+  }
+});

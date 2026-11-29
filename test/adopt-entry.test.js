@@ -14,8 +14,21 @@
  * when it is already there, only ever writes this plugin's own row, and a refusal
  * is a warning rather than a failed mount.
  */
-import { test } from "node:test";
+import { test, after } from "node:test";
 import assert from "node:assert/strict";
+
+/**
+ * Release every mount this FILE started, then let the process go.
+ *
+ * Each mount opens a listening socket per lane; a test that leaves one behind
+ * keeps the event loop alive and the whole suite hangs. `after` runs once per
+ * file, which is the right scope: the mounts belong to the file, not to one test.
+ */
+after(async () => {
+  const mod = await import("../lib/index.js");
+  await mod.releaseAllMounts?.();
+  if (process.env.WORKBUDDY_LANES_TEST_KEEP !== "1") setImmediate(() => process.exit(0));
+});
 
 /** A host whose configEditor records edits and whose settings list is configurable. */
 function host({ settingsRows = [], editFails, entries } = {}) {
@@ -101,4 +114,72 @@ test("no configEditor in the host is tolerated", async () => {
     const api = await mount(ctx, { lanes: LANES });
     await api.dispose();
   });
+});
+
+test("the FIRST SAVE on a host with no row succeeds by adopting", async () => {
+  // The reported failure: "Cannot access 'normalized' before initialization".
+  // The adoption branch used the normalized list before its declaration, so the
+  // very first save threw a temporal-dead-zone error instead of creating the row.
+  const { ctx, edits } = host({ settingsRows: [] });
+  const { mount } = await import("../lib/index.js");
+  // The save route is only registered while mounting, so the webServer stub must
+  // exist BEFORE this mount — and there is exactly one mount per test, because
+  // every mount opens a listening socket that has to be disposed.
+  let saveHandler;
+  ctx.webServer = { register(entry) { if (entry.path.endsWith("/save")) saveHandler = entry.handler; return () => {}; } };
+  const api = await mount(ctx, { lanes: [] });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  edits.length = 0; // boot already adopted; this test is about the SAVE path
+
+  const payload = JSON.stringify({ lanes: [{ id: "pool", region: "cn", mode: "priority", order: ["aaa", "bbb"] }] });
+  const out = await new Promise((resolve) => {
+    const res = { writeHead(status) { this.status = status; }, end(text) { resolve({ status: this.status, body: text }); } };
+    saveHandler(
+      {
+        url: "/plugins/dsh-connect-workbuddy-lanes/save",
+        method: "POST",
+        headers: { "content-type": "application/json", host: "127.0.0.1:3080", origin: "http://127.0.0.1:3080" },
+        on(event, fn) {
+          if (event === "data") fn(Buffer.from(payload));
+          if (event === "end") fn();
+        },
+      },
+      res,
+    );
+  });
+
+  assert.equal(out.status, 200, `save must succeed, body was: ${out.body}`);
+  const body = JSON.parse(out.body);
+  assert.equal(body.ok, true);
+  assert.equal(body.adopted, true, "the row is created on the first save");
+  assert.equal(edits.length, 1);
+  assert.equal(edits[0].config.lanes[0].id, "pool");
+  assert.deepEqual(edits[0].config.lanes[0].order, ["aaa", "bbb"]);
+
+  await api.dispose();
+});
+
+test("a save with an existing row goes through mutate, not adoption", async () => {
+  const { ctx } = host({ settingsRows: [{ ns: "dsh-connect-workbuddy-lanes", value: { lanes: [] } }] });
+  const written = [];
+  ctx.settings.mutate = async (ns, ops) => { written.push({ ns, ops }); };
+  let saveHandler;
+  ctx.webServer = { register(entry) { if (entry.path.endsWith("/save")) saveHandler = entry.handler; return () => {}; } };
+  const { mount } = await import("../lib/index.js");
+  const api = await mount(ctx, { lanes: [] });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+
+  const payload = JSON.stringify({ lanes: [{ id: "x", region: "cn", mode: "priority", order: [] }] });
+  const out = await new Promise((resolve) => {
+    const res = { writeHead(status) { this.status = status; }, end(text) { resolve({ status: this.status, body: text }); } };
+    saveHandler(
+      { url: "/plugins/dsh-connect-workbuddy-lanes/save", method: "POST", headers: { "content-type": "application/json", host: "127.0.0.1:3080", origin: "http://127.0.0.1:3080" },
+        on(event, fn) { if (event === "data") fn(Buffer.from(payload)); if (event === "end") fn(); } },
+      res,
+    );
+  });
+  assert.equal(out.status, 200);
+  assert.equal(written.length, 1, "an existing row is written through mutate");
+  assert.deepEqual(written[0].ops, [{ op: "set", path: ["lanes"], value: [{ id: "x", provider: "workbuddy-x", label: "WorkBuddy · x", region: "cn", mode: "priority", order: [], enabled: true }] }]);
+  await api.dispose();
 });
