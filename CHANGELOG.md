@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.2.2
+
+### 修复：`TypeError: Invalid effect` 导致启用失败
+
+报错原文：
+
+```
+启用失败：dsh: warning: 1 entry did not activate dsh-connect-workbuddy-lanes
+(dsh-connect-workbuddy-lanes): TypeError: Invalid effect
+```
+
+**根因**：`ctx.effect(() => dispose, label)` 里的 `dispose` 是 `async` 函数。
+Cordis 的契约是回调**返回清理函数本身**（`cordis/lib/index.js`：`if (typeof
+effect === "function") runner.collect(effect)`），但它在释放时会**调用**那个
+被收集的函数、把返回值当作 disposable。于是拿到的是 Promise，而 Promise 不可调用，
+`safeCollect` 抛 `Invalid effect`。
+
+这个 bug 的隐蔽之处：`typeof asyncFn === "function"` 成立，所以注册阶段一切正常，
+只在 fiber 释放时才炸 —— 而释放发生在启用流程里，所以表现为「启用失败」。
+
+**修法**：外层箭头返回一个**同步**清理函数，内部 fire-and-forget 启动异步拆卸：
+
+```js
+ctx.effect?.(() => () => { dispose().catch(() => {}); }, label);
+```
+
+### 测试
+
+新增 `test/cordis-effect.test.js` 3 项，用**忠实复刻 Cordis 契约**的替身
+（回调返回值必须是 callable / iterable / thenable / null；是函数时还要在释放期
+调用它并检查返回值可调用）。
+
+做过变异验证：把代码回退成 `() => dispose`，3 项全红。另外用**真实**的
+`@deepseek-ai/cordis` `Context.effect` 跑了一遍 `apply()` + `dispose()`，
+无 `Invalid effect`。
+
+全套 78 项。
+
 ## 0.2.1
 
 ### 修复：空配置导致整个 bundle 启用失败
