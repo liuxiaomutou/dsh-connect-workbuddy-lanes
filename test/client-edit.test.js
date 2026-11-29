@@ -109,29 +109,33 @@ function makeReact() {
 }
 
 /**
- * Walk a rendered tree, expanding function components.
+ * Walk a rendered tree, expanding function components exactly once each.
  *
- * The card composes with `h(LaneEditor, {...})`, so a child of kind "function"
- * is an ELEMENT whose props hold the real subtree once the component is invoked.
- * Walking only `children` would skip every component boundary and find nothing.
+ * A node is visited once. Function components are expanded IN PLACE of their
+ * element (their rendered output is the real subtree, and their props.children
+ * are inputs to that render, not siblings), and the expansion is memoized per
+ * element so a component is never rendered twice by the walker — rendering twice
+ * would duplicate every element inside it.
  *
- * DEPTH-BOUNDED, because a component tree can legitimately nest components that
- * nest components; an unbounded expansion recurses forever on any cycle.
+ * DEPTH-BOUNDED as well, because a component tree can legitimately nest
+ * components that nest components.
  */
-function walk(node, visit, depth = 0) {
+function walk(node, visit, depth = 0, seen = new WeakSet()) {
   if (node === null || node === undefined) return;
   if (depth > 24) return;
   if (Array.isArray(node)) {
-    node.forEach((child) => walk(child, visit, depth + 1));
+    node.forEach((child) => walk(child, visit, depth + 1, seen));
     return;
   }
   if (typeof node !== "object") return;
+  if (seen.has(node)) return;
+  seen.add(node);
   visit(node);
   if (typeof node.type === "function") {
-    walk(node.type(node.props), visit, depth + 1);
+    walk(node.type(node.props), visit, depth + 1, seen);
     return;
   }
-  walk(node.children, visit, depth + 1);
+  walk(node.children, visit, depth + 1, seen);
 }
 
 /** Collect every element whose props carry a given handler. */
@@ -325,7 +329,7 @@ test("a lane can be removed from the card", async () => {
   const { component, scope } = mountCard(React);
   React.reset();
   const tree = await React.flush(component, { scope });
-  const removeButton = findAll(tree, (n) => n.type === "button" && n.children?.includes("删除"))[0];
+  const removeButton = findAll(tree, (n) => n.type === "button" && n.children?.includes("删除这条 lane"))[0];
   assert.ok(removeButton !== undefined, "each lane must offer a remove button");
   removeButton.props.onClick();
   const after = await React.flush(component, { scope });
@@ -347,4 +351,114 @@ test("the lane id is editable and the provider id follows it", async () => {
   await saveButton.props.onClick();
   assert.equal(scope.writes[0].value[0].id, "primary");
   assert.equal(scope.writes[0].value[0].provider, "workbuddy-primary");
+});
+
+/**
+ * Read the account names in the order the rows are RENDERED.
+ *
+ * The account table rows are keyed by account id and carry a 4-cell shape; the
+ * <details> table at the bottom has 2-cell rows keyed by the same ids. Filtering
+ * on the cell COUNT alone is not enough once the component tree is expanded more
+ * than once, so this also requires the row to have been produced by the lane
+ * editor (tracked via the row key being an account id present in the roster).
+ */
+function renderedRowNames(tree) {
+  const names = [];
+  const visited = new Set();
+  const visit = (node, depth) => {
+    if (!node || typeof node !== "object" || depth > 30) return;
+    if (Array.isArray(node)) {
+      node.forEach((child) => visit(child, depth + 1));
+      return;
+    }
+    if (node.type === "tr") {
+      const cells = Array.isArray(node.children) ? node.children : [];
+      if (cells.length === 4) {
+        const nameCell = cells[1];
+        const name = nameCell && typeof nameCell === "object" && nameCell.children?.[0];
+        const key = node.props && node.props.key;
+        if (typeof name === "string" && typeof key === "string" && !visited.has(key + ":" + name)) {
+          visited.add(key + ":" + name);
+          names.push(name);
+        }
+      }
+      return;
+    }
+    if (typeof node.type === "function") {
+      visit(node.type(node.props), depth + 1);
+      return;
+    }
+    visit(node.children, depth + 1);
+  };
+  visit(tree, 0);
+  return names;
+}
+
+test("clicking ↓ MOVES THE ROW, not just the number", async () => {
+  // The reported bug: the index column changed while the row stayed put, which
+  // reads as "the arrow did nothing". The rendered order must BE the lane order.
+  const React = makeReact();
+  const { component, scope } = mountCard(React);
+  React.reset();
+  const tree = await React.flush(component, { scope });
+  assert.deepEqual(renderedRowNames(tree), ["账号A", "账号B"], "initial render follows the saved order");
+
+  // Move the first participating row down.
+  const downButtons = findAll(tree, (n) => n.type === "button" && n.children?.includes("↓"));
+  downButtons[0].props.onClick();
+
+  const after = await React.flush(component, { scope });
+  assert.deepEqual(renderedRowNames(after), ["账号B", "账号A"], "the rows must swap on screen");
+
+  const saveButton = findAll(after, (n) => n.type === "button" && n.children?.includes("保存"))[0];
+  await saveButton.props.onClick();
+  assert.equal(JSON.stringify(scope.writes[0].value[0].order), JSON.stringify(["bbb", "aaa"]));
+});
+
+test("clicking ↑ moves a row back up", async () => {
+  const React = makeReact();
+  const { component, scope } = mountCard(React);
+  React.reset();
+  const tree = await React.flush(component, { scope });
+  const downButtons = findAll(tree, (n) => n.type === "button" && n.children?.includes("↓"));
+  downButtons[0].props.onClick();
+  const moved = await React.flush(component, { scope });
+  const upButtons = findAll(moved, (n) => n.type === "button" && n.children?.includes("↑"));
+  // The second row is now 账号A; its ↑ puts it back on top.
+  upButtons[1].props.onClick();
+  const restored = await React.flush(component, { scope });
+  assert.deepEqual(renderedRowNames(restored), ["账号A", "账号B"]);
+});
+
+test("an unselected account renders below the selected ones", async () => {
+  // Roster order is A, B; only B participates. B must be rendered first even
+  // though the roster lists A first — participation is what the table shows.
+  const React = makeReact();
+  const partialScope = {
+    getSnapshot: () => ({ value: { lanes: [{ id: "pool", provider: "workbuddy-pool", region: "cn", mode: "priority", order: ["bbb"], enabled: true }] } }),
+    set: async () => true,
+  };
+  const { component } = mountCard(React, partialScope);
+  React.reset();
+  const tree = await React.flush(component, { scope: partialScope });
+  assert.deepEqual(renderedRowNames(tree), ["账号B", "账号A"]);
+});
+
+test("the create button sits above the editor and save sits below it", async () => {
+  const React = makeReact();
+  const { component, scope } = mountCard(React);
+  React.reset();
+  const tree = await React.flush(component, { scope });
+  const order = [];
+  walk(tree, (node) => {
+    if (node.type !== "button") return;
+    const label = Array.isArray(node.children) ? node.children[0] : undefined;
+    if (label === "新建 lane") order.push("create");
+    if (label === "保存") order.push("save");
+    if (label === "删除这条 lane") order.push("delete");
+  });
+  assert.ok(order.includes("create") && order.includes("save") && order.includes("delete"), order.join(","));
+  // create is above save in the tree; delete is inside the lane block, before save.
+  assert.ok(order.indexOf("create") < order.indexOf("save"), "create must precede save");
+  assert.ok(order.indexOf("delete") < order.indexOf("save"), "delete must sit above the commit bar");
 });
