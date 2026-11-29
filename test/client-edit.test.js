@@ -840,3 +840,67 @@ test("describe() carries the saved config so the editor can seed itself", async 
   }
   assert.deepEqual(lane.order, ["aaa", "bbb"]);
 });
+
+test("the display name is editable independently of the lane id", async () => {
+  // The reported bug: editing the name field did not stick. That field was bound
+  // to `id`, and `label` had no control at all — so a rename either changed the
+  // identifier (leaving the visible name as the derived default) or was lost.
+  const React = makeReact();
+  const { component, scope } = mountCard(React);
+  React.reset();
+  const tree = await React.flush(component, { scope });
+  const nameInput = findAll(tree, (n) => n.type === "input" && n.props.placeholder === "显示名称")[0];
+  assert.ok(nameInput !== undefined, "the display name must have its own field");
+
+  nameInput.props.onChange({ target: { value: "刘剑晓 专用通道" } });
+  const after = await React.flush(component, { scope });
+  const saveButton = findAll(after, (n) => n.type === "button" && n.children?.includes("保存"))[0];
+  await saveButton.props.onClick();
+
+  assert.equal(scope.writes.length, 1);
+  assert.equal(scope.writes[0].value[0].label, "刘剑晓 专用通道", "the typed name must be what gets written");
+});
+
+test("renaming the id does not clobber a custom display name", async () => {
+  const React = makeReact();
+  const { component, scope } = mountCard(React);
+  React.reset();
+  const tree = await React.flush(component, { scope });
+  const nameInput = findAll(tree, (n) => n.type === "input" && n.props.placeholder === "显示名称")[0];
+  nameInput.props.onChange({ target: { value: "自定义名" } });
+  let after = await React.flush(component, { scope });
+
+  const idInput = findAll(after, (n) => n.type === "input" && n.props.title?.includes("lane id"))[0];
+  idInput.props.onChange({ target: { value: "renamed" } });
+  after = await React.flush(component, { scope });
+  const saveButton = findAll(after, (n) => n.type === "button" && n.children?.includes("保存"))[0];
+  await saveButton.props.onClick();
+
+  const lane = scope.writes[0].value[0];
+  assert.equal(lane.id, "renamed");
+  assert.equal(lane.label, "自定义名", "a user-chosen name must survive a rename");
+  assert.equal(lane.provider, "workbuddy-renamed", "the provider follows the id");
+});
+
+test("a renamed id still drags the derived label with it", async () => {
+  // While the label is still the untouched default, it SHOULD follow the id —
+  // otherwise every rename leaves a label naming the old lane.
+  const React = makeReact();
+  // The fixture must carry the DERIVED default label, because that is the only
+  // state in which the label is allowed to follow a rename.
+  const derivedScope = {
+    writes: [],
+    getSnapshot: () => ({ value: { lanes: [{ id: "pool", provider: "workbuddy-pool", label: "WorkBuddy · pool", region: "cn", mode: "priority", order: ["aaa", "bbb"], enabled: true }] } }),
+    async set(field, value) { this.writes.push({ field, value }); return true; },
+  };
+  const { component } = mountCard(React, derivedScope);
+  const scope = derivedScope;
+  React.reset();
+  const tree = await React.flush(component, { scope });
+  const idInput = findAll(tree, (n) => n.type === "input" && n.props.title?.includes("lane id"))[0];
+  idInput.props.onChange({ target: { value: "primary" } });
+  const after = await React.flush(component, { scope });
+  const saveButton = findAll(after, (n) => n.type === "button" && n.children?.includes("保存"))[0];
+  await saveButton.props.onClick();
+  assert.equal(scope.writes[0].value[0].label, "WorkBuddy · primary");
+});
