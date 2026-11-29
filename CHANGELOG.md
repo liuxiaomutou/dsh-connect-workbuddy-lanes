@@ -1,5 +1,48 @@
 # Changelog
 
+## 0.2.3
+
+### 修复（真正的根因）：`apply` 返回对象被 Cordis 当成 effect
+
+0.2.2 只改了 `ctx.effect` 的用法，但报错依旧 —— 因为根因不在那里。
+
+Cordis 会把插件 **`apply` 的返回值**当作 effect 校验
+（`cordis/lib/index.js:455-462`）：
+
+```js
+const effect = runner.execute.call(this);
+if (typeof effect === "function") return runner.collect(effect);
+else if (isNullable(effect)) {}
+else if (isObject(effect) && "then" in effect) return effect.then(safeCollect);
+```
+
+其中 `isNullable` 是 `value === null || value === undefined`
+（`@deepseek-ai/cosmokit`）。`apply` 是 async，结果必然是 Promise，于是走
+`"then"` 分支，把**resolve 出来的值**交给 `safeCollect` —— 而它只接受函数或
+null/undefined。我们返回的是 API 对象，于是抛 `Invalid effect`。
+
+**这就是为什么报错看着和插件做的事无关**：插件其实已经挂载成功了，错在挂载
+之后返回值的校验。
+
+**修法**：
+- `apply(ctx, cfg)` 只负责启动，**不返回任何东西**；
+- 需要 API 的调用方（测试、脚本）改用新的 `mount(ctx, cfg)`，它返回完整 API；
+- `apply` 兜住 `mount` 的一切异常，只记日志——一个从 `apply` 抛出的错误会让整个
+  fiber 失败，用户连设置卡片都看不到，而那正是唯一能看到原因的地方。
+
+### 0.2.2 的修复同样保留
+
+`ctx.effect` 返回 async 函数也是真 bug（释放期才炸），只是不是这次的根因。
+两层都修了。
+
+### 测试
+
+新增 `test/invalid-effect.test.js` 5 项，直接复刻运行时的 `safeCollect` 与
+`isNullable`，断言 **`apply` 的 resolve 值必须是 undefined**。这条断言在旧代码上
+必红 —— 它会打印实际resolve 出的类型。
+
+真实 cordis 下 `plugin.apply()` 实测返回 `undefined`，注册输出
+`adapter:workbuddy-pool` / `dir:workbuddy-pool`。全套 83 项。
 ## 0.2.2
 
 ### 修复：`TypeError: Invalid effect` 导致启用失败

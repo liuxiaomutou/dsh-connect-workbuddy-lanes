@@ -81,9 +81,9 @@ function strictHost() {
 }
 
 test("mounting registers an effect whose result is releasable", async () => {
-  const { apply } = await import("../lib/index.js");
+  const { mount } = await import("../lib/index.js");
   const host = strictHost();
-  const api = await apply(host.ctx, { lanes: [{ id: "pool", region: "cn" }] });
+  const api = await mount(host.ctx, { lanes: [{ id: "pool", region: "cn" }] });
   assert.equal(host.effect.collected.length, 1, "exactly one cleanup must be registered");
   // The real runtime call path happens at RELEASE time: Cordis calls the
   // collected function and expects a callable back. A Promise here is the
@@ -94,18 +94,18 @@ test("mounting registers an effect whose result is releasable", async () => {
 });
 
 test("an empty config still registers a releasable effect", async () => {
-  const { apply } = await import("../lib/index.js");
+  const { mount } = await import("../lib/index.js");
   const host = strictHost();
-  const api = await apply(host.ctx, {});
+  const api = await mount(host.ctx, {});
   assert.equal(host.effect.collected.length, 1);
   await host.effect.release();
   await api.dispose();
 });
 
 test("the returned dispose is awaited by the caller, not by the effect", async () => {
-  const { apply } = await import("../lib/index.js");
+  const { mount } = await import("../lib/index.js");
   const host = strictHost();
-  const api = await apply(host.ctx, { lanes: [{ id: "pool", region: "cn" }] });
+  const api = await mount(host.ctx, { lanes: [{ id: "pool", region: "cn" }] });
   // `dispose` is async and safe to await directly…
   await api.dispose();
   // …while the effect's cleanup is sync and fire-and-forget. Both must be safe.

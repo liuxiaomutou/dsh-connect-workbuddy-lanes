@@ -54,8 +54,8 @@ function strictHost() {
  * this helper prevents from recurring.
  */
 async function withMount(ctx, config, body) {
-  const { apply } = await import("../lib/index.js");
-  const api = await apply(ctx, config);
+  const { mount } = await import("../lib/index.js");
+  const api = await mount(ctx, config);
   try {
     return await body(api);
   } finally {
@@ -122,8 +122,8 @@ test("the mount never throws even when the upstream is missing", async () => {
 
 test("dispose is idempotent", async () => {
   const host = strictHost();
-  const { apply } = await import("../lib/index.js");
-  const api = await apply(host.ctx, { lanes: [{ id: "pool", region: "cn" }] });
+  const { mount } = await import("../lib/index.js");
+  const api = await mount(host.ctx, { lanes: [{ id: "pool", region: "cn" }] });
   await api.dispose();
   await api.dispose();
   await api.dispose();
