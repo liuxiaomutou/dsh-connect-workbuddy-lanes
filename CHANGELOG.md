@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.6.0
+
+### 修复：空配置下卡片看不到账号，也没有新建入口
+
+截图里的两个现象，根因各一个：
+
+**1. 「本机 0 个账号」**
+
+`services`（store / catalog / client）原来只为「已有 lane 提到的区域」创建。而空配置
+没有任何 lane，于是没有 service，`/accounts` 只能返回空数组 —— 恰好把用户创建第一条
+lane 所需要的账号藏了起来。
+
+现在为 `cn` 与 `global` 两个区域都创建 service。创建 store/catalog/client 很便宜且
+不占端口，只有 build lane 才会开监听。
+
+**2. 「没有地方做设置」**
+
+空状态只提示「去改 cordis.patch.yml」，对一个刚装好插件的人来说是死路 —— 第一条 lane
+是数据，不是一次配置文件编辑。
+
+现在卡片提供完整的增删改：
+
+- **新建 lane**：自动生成 `lane-N` / `workbuddy-lane-N`，默认 region=cn、mode=priority
+- **删除 lane**：从配置里移除，不影响账号与凭据
+- **编辑 lane id**：provider 名跟随 `workbuddy-<id>`
+- 勾选账号、↑↓ 调序、切 mode、选 pinned、保存
+
+### 测试
+
+`client-edit` 从 6 项扩到 9 项，新增：空配置能建出第一条 lane（断言 id/provider/region/
+mode/order/enabled 全部落地）、删除后写出空列表、id 可改且 provider 跟随。
+
+另加一条实现层验证：空 `lanes` 配置下 `/accounts?region=cn` 返回真实账号
+（此前返回 0）。全套 108 项。
 ## 0.5.0
 
 ### 修复：没有导出 `Config` schema，宿主因此不提供可编辑表单

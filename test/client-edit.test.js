@@ -286,3 +286,65 @@ test("a refused write is reported, not silently swallowed", async () => {
   assert.match(text, /保存失败/, "the refusal must be visible");
   assert.match(text, /宿主拒绝写入/, "and it must say why");
 });
+
+test("an empty configuration can create the first lane from the card", async () => {
+  const React = makeReact();
+  const emptyScope = {
+    writes: [],
+    getSnapshot: () => ({ value: { lanes: [] } }),
+    async set(field, value) { this.writes.push({ field, value }); return true; },
+  };
+  const { component } = mountCard(React, emptyScope);
+  React.reset();
+  const tree = await React.flush(component, { scope: emptyScope });
+
+  // The empty state must offer a way forward instead of pointing at YAML.
+  const addButton = findAll(tree, (n) => n.type === "button" && n.children?.includes("新建 lane"))[0];
+  assert.ok(addButton !== undefined, "the empty state must offer a create button");
+
+  addButton.props.onClick();
+  const withLane = await React.flush(component, { scope: emptyScope });
+  const saveButton = findAll(withLane, (n) => n.type === "button" && n.children?.includes("保存"))[0];
+  await saveButton.props.onClick();
+
+  assert.equal(emptyScope.writes.length, 1, "the new lane must be written");
+  const lanes = emptyScope.writes[0].value;
+  assert.equal(lanes.length, 1);
+  assert.equal(lanes[0].id, "lane-1");
+  assert.equal(lanes[0].provider, "workbuddy-lane-1");
+  assert.equal(lanes[0].region, "cn");
+  assert.equal(lanes[0].mode, "priority");
+  // The card runs inside a vm realm, so its arrays have a different prototype.
+  // Comparing serialized values is the realm-safe way to assert contents.
+  assert.equal(JSON.stringify(lanes[0].order), "[]");
+  assert.equal(lanes[0].enabled, true);
+});
+
+test("a lane can be removed from the card", async () => {
+  const React = makeReact();
+  const { component, scope } = mountCard(React);
+  React.reset();
+  const tree = await React.flush(component, { scope });
+  const removeButton = findAll(tree, (n) => n.type === "button" && n.children?.includes("删除"))[0];
+  assert.ok(removeButton !== undefined, "each lane must offer a remove button");
+  removeButton.props.onClick();
+  const after = await React.flush(component, { scope });
+  const saveButton = findAll(after, (n) => n.type === "button" && n.children?.includes("保存"))[0];
+  await saveButton.props.onClick();
+  assert.deepEqual(scope.writes[0].value, [], "removing the only lane writes an empty list");
+});
+
+test("the lane id is editable and the provider id follows it", async () => {
+  const React = makeReact();
+  const { component, scope } = mountCard(React);
+  React.reset();
+  const tree = await React.flush(component, { scope });
+  const idInput = findAll(tree, (n) => n.type === "input" && n.props.title?.includes("lane id"))[0];
+  assert.ok(idInput !== undefined, "the lane id must be editable");
+  idInput.props.onChange({ target: { value: "primary" } });
+  const after = await React.flush(component, { scope });
+  const saveButton = findAll(after, (n) => n.type === "button" && n.children?.includes("保存"))[0];
+  await saveButton.props.onClick();
+  assert.equal(scope.writes[0].value[0].id, "primary");
+  assert.equal(scope.writes[0].value[0].provider, "workbuddy-primary");
+});
