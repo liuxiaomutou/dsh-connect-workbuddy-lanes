@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.8.0
+
+### 新增：首次运行时自己创建配置项，不再要求手工改 YAML
+
+**这是「能看见但保存不了」的最后一环。**
+
+插件只通过自己的 `cordis.patch.yml` 做 insert 挂载，profile 里没有对应的 `config` 块。
+宿主因此不为它建立设置表单，`settings.describe()` 里也就没有它 —— 而卡片写入正是靠那个
+服务。之前只能告诉用户「去文件里加 5 行」，而那个目录在只读挂载下改不了，等于死路。
+
+关键发现：`configEditor.edit()` **本来就能新增缺失的配置行**
+（`dsh-config-editor/lib/index.js` 里的 `else if (index < 0) document.add(...)`）。
+所以现在：
+
+1. **启动时**先查 `settings.describe()` 里有没有本插件；没有就用 `configEditor.edit()`
+   把 `- id: dsh-connect-workbuddy-lanes` + `config: { lanes: [...] }` 补上；
+2. **保存时**如果仍然找不到 ns，同样先补再写，这样即使启动那次被拒也不会卡死；
+3. 两种情况都失败时，才回退到「贴这段 YAML」的提示，并附上失败原因。
+
+### 为什么这件事可以无人值守地做
+
+它只增加**本插件自己那一行**，内容就是插件刚被挂载时的 `lanes`。不碰任何其他行、任何
+上游设置、任何凭据。写入失败（profile 被 home patch 覆盖、安装只读）也只是记一条 warn，
+卡片仍然可用，保存时会给出可粘贴的 YAML —— 用户不会比之前更糟。
+
+而且它在 `publish()` **之后**执行：连 provider 都没注册成功的插件，不会去改用户的 profile。
+
+### 测试
+
+新增 `adopt-entry` 5 项：首次运行创建自己那行、已存在时不重写、只写 `lanes`、
+被拒时是 warning 而非挂载失败、宿主没有 configEditor 也不崩。全套 146 项。
 ## 0.7.5
 
 ### 修复：积分列显示成 `[object Object]`

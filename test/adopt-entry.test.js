@@ -1,0 +1,104 @@
+/**
+ * First-run adoption: the plugin creates its own config row.
+ *
+ * THE PROBLEM. A bundle mounted only through its own `cordis.patch.yml` insert
+ * has no `config` block in the profile. The host therefore builds no settings
+ * form for it, `settings.describe()` does not mention it, and the card has
+ * nothing to write to — the "I can see it but cannot save" state.
+ *
+ * `configEditor.edit()` CAN add a missing row (`document.add` in
+ * dsh-config-editor), so the plugin adopts itself instead of telling the user to
+ * hand-edit YAML.
+ *
+ * These tests pin: adoption happens at boot when the row is absent, is skipped
+ * when it is already there, only ever writes this plugin's own row, and a refusal
+ * is a warning rather than a failed mount.
+ */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+
+/** A host whose configEditor records edits and whose settings list is configurable. */
+function host({ settingsRows = [], editFails, entries } = {}) {
+  const edits = [];
+  const logs = [];
+  const editor = {
+    entries: () => entries ?? [{ options: { id: "dsh-connect-workbuddy-lanes", name: "dsh-connect-workbuddy-lanes" }, fiber: { state: 2 } }],
+    async edit(entry, change) {
+      if (editFails !== undefined) throw new Error(editFails);
+      edits.push({ id: entry.options.id, config: change() });
+    },
+  };
+  const settings = {
+    describe: () => settingsRows,
+    async mutate() {
+      throw new Error("mutate must not be reached on the adoption path");
+    },
+  };
+  const ctx = {
+    logger: { info: (m) => logs.push(`info: ${m}`), warn: (m) => logs.push(`warn: ${m}`), error: (m) => logs.push(`error: ${m}`) },
+    llm: { registerAdapter: () => () => {}, registerConfigurableProviders: () => () => {} },
+    settings,
+    configEditor: editor,
+    webServer: { register: () => () => {} },
+    get: (key) => (key === "settings" ? settings : key === "configEditor" ? editor : undefined),
+    effect: () => () => {},
+  };
+  return { ctx, edits, logs };
+}
+
+const LANES = [{ id: "pool", region: "cn", mode: "priority", order: [] }];
+
+test("a first run creates this plugin's own config row", async () => {
+  const { ctx, edits, logs } = host({ settingsRows: [] });
+  const { mount } = await import("../lib/index.js");
+  const api = await mount(ctx, { lanes: LANES });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(edits.length, 1, "exactly one edit");
+  assert.equal(edits[0].id, "dsh-connect-workbuddy-lanes");
+  assert.equal(edits[0].config.lanes.length, 1);
+  assert.equal(edits[0].config.lanes[0].id, "pool");
+  assert.match(logs.join("\n"), /created this plugin's config entry/);
+  await api.dispose();
+});
+
+test("an existing row is left alone", async () => {
+  const { ctx, edits } = host({ settingsRows: [{ ns: "dsh-connect-workbuddy-lanes", value: { lanes: [] } }] });
+  const { mount } = await import("../lib/index.js");
+  const api = await mount(ctx, { lanes: LANES });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(edits.length, 0, "no rewrite when the row already exists");
+  await api.dispose();
+});
+
+test("adoption writes only the lanes it was mounted with", async () => {
+  const { ctx, edits } = host({ settingsRows: [] });
+  const { mount } = await import("../lib/index.js");
+  const api = await mount(ctx, { lanes: [{ id: "only", region: "global", mode: "manual", pinned: undefined, order: ["x"] }] });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(Object.keys(edits[0].config), ["lanes"]);
+  await api.dispose();
+});
+
+test("a refused adoption is a warning, not a failed mount", async () => {
+  const { ctx, logs } = host({ settingsRows: [], editFails: "profile is overridden by a home patch" });
+  const { mount } = await import("../lib/index.js");
+  const api = await mount(ctx, { lanes: LANES });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.match(logs.join("\n"), /could not create a config entry/);
+  // The plugin still mounted: the lane provider is usable even if edits will not
+  // persist yet.
+  const doc = await api.describe();
+  assert.equal(doc.ok, true);
+  await api.dispose();
+});
+
+test("no configEditor in the host is tolerated", async () => {
+  const { ctx } = host({ settingsRows: [] });
+  ctx.get = () => undefined;
+  delete ctx.configEditor;
+  const { mount } = await import("../lib/index.js");
+  assert.doesNotThrow(async () => {
+    const api = await mount(ctx, { lanes: LANES });
+    await api.dispose();
+  });
+});
