@@ -2,6 +2,9 @@
 
 把 WorkBuddy 的账号池拆成**多条独立路由（lane）**：每条 lane 是一个独立 provider，有自己的账号排序、自己的"当前账号"、自己的失败降级顺序。
 
+> 仓库：<https://git.jianxiao.net/liuxiaomu/dsh-connect-workbuddy-lanes>
+> 镜像：<https://github.com/liuxiaomutou/dsh-connect-workbuddy-lanes>（Gitea 自动同步，延迟数秒）
+
 **它不是 dsh-connect-workbuddy 的替代品，是它的上层。** 凭据库、探测数据、上游传输、11128 救援阶梯、thinking 修复、上下文折叠、**以及排序规则本身**全部复用原插件，本插件只加"多套排序"这一件事。
 
 ## 为什么需要它
