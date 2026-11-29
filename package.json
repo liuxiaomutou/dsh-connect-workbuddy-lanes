@@ -1,0 +1,26 @@
+{
+  "name": "dsh-connect-workbuddy-lanes",
+  "version": "0.1.0",
+  "displayName": "DSH Connect WorkBuddy Lanes",
+  "description": "把 WorkBuddy 的账号池拆成多条独立路由（lane）：每个 lane 是一个独立 provider，有自己的账号排序、当前账号与失败降级顺序。复用 dsh-connect-workbuddy 的凭据库、探测数据与 rankPool 排序，不重复实现。",
+  "keywords": ["dsh-plugin", "deepseek-harness", "workbuddy", "codebuddy", "account-pool", "model-provider"],
+  "license": "MIT",
+  "author": "liuxiaomu",
+  "type": "module",
+  "main": "lib/index.js",
+  "engines": { "node": "^22.19.0 || >=24.0.0" },
+  "files": ["lib", "locale", "docs", "cordis.patch.yml", "README.md", "icon.png"],
+  "exports": {
+    ".": "./lib/index.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" }
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": ">=4.0.1-rc.1 <5.0.0 || >=4.0.2 <5.0.0",
+    "@deepseek-ai/dsh-llm": ">=0.1.7-rc.1 <0.3.0-0",
+    "@deepseek-ai/schemastery": ">=3.18.1-rc.1 <4.0.0 || >=3.18.2 <4.0.0"
+  }
+}

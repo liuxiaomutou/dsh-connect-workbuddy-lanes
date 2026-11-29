@@ -1,0 +1,200 @@
+# dsh-connect-workbuddy-lanes
+
+把 WorkBuddy 的账号池拆成**多条独立路由（lane）**：每条 lane 是一个独立 provider，有自己的账号排序、自己的"当前账号"、自己的失败降级顺序。
+
+**它不是 dsh-connect-workbuddy 的替代品，是它的上层。** 凭据库、探测数据、上游传输、11128 救援阶梯、thinking 修复、上下文折叠、**以及排序规则本身**全部复用原插件，本插件只加"多套排序"这一件事。
+
+## 为什么需要它
+
+`dsh-connect-workbuddy` 每个区域只有**一个**账号池：一个排序、一个"当前账号"。这意味着
+
+- 定时任务选模型时，无法指定"花哪个账号的钱"——选的是 `workbuddy` + 模型名，谁付钱由池子当场决定；
+- 想让 A 类任务走便宜号、B 类走余额多的号，做不到；
+- 想让某条流水线**轮流**分摊积分、另一条**固定**一个号，做不到。
+
+lane 补上的就是这条缺失的轴：**同一个账号集合，可以有多种排序，同时生效，各自计费。**
+
+```
+                    vault（单一真源，仍由原插件写）
+                              │
+        ┌─────────────────────┼─────────────────────┐
+   lane: pool            lane: cheap            lane: fixed
+   provider:             provider:              provider:
+   workbuddy-pool        workbuddy-cheap        workbuddy-fixed
+   mode: priority        mode: round-robin      mode: manual
+   order: [A, B, C, D]   order: [B, C]          pinned: D
+```
+
+## 三种 mode
+
+| mode | 谁服务 | 用途 |
+|---|---|---|
+| `priority` | 排序第一个**可用**账号，失败往下走 | 默认；等价原插件的池行为 |
+| `round-robin` | 按请求在可用账号间轮转 | 分摊积分消耗 |
+| `manual` | 固定 `pinned`，该号不可用时**报错不换号** | 预算可控的定时任务 |
+
+三种 mode 都**不能绕过可用性判断**：被上游限流、停权、凭据失效的账号，无论排多前、无论 pin 没 pin，都不会被使用。
+
+## 排序从哪来：原插件的 rankPool
+
+`rankPool` **没有**出现在 `dsh-connect-workbuddy` 的 export 列表里（已核对 `lib/index.js` 末尾的 `export {}`、`index.d.ts`、`package.json#exports`），它的依赖 `exclusionOf` / `scoreOf` / `retryDueOf` 同样未导出。
+
+但它被 `workBuddyWebStatus → poolSectionOf → workBuddyWebPool` 调用，而 **`workBuddyWebStatus` 是导出的**，且调用时用的是我们传入的 `deps.pool`：
+
+```js
+rankPool(members, Date.now(), preferences.orderAccountIds)
+```
+
+所以本插件把 lane 的 order 作为 `orderAccountIds` 传进去，**拿到的就是原插件的排序函数本身**——规则、优先级、以后上游的改进，全部自动跟进，不存在"自己写的排序慢慢和上游漂移"。
+
+上游 `rankPool` 的 7 条比较键（本插件全部继承，一条没改）：
+
+1. **可用性**（probe 判定不可用的排最后，且不参与选择）
+2. 有临期积分 → 优先
+3. **用户手动顺序**（= 本 lane 的 order）
+4. 临期金额大的优先
+5. 积分高的优先
+6. token 更晚过期的优先
+7. accountId 兜底（保证全序、可复现）
+
+`deps` 的必要字段只有 8 个（`store` / `regionEnabled` / `displayModels` / `enabledModelIds` / `imageModelIds` / `offModelIds` / `contextBudgets` / `pool`）。`workBuddyWebStatus` 里共 29 处 `deps.*` 读取，其余 21 处逐个删除验证过均可省略。
+
+**成本**：`detail: "fast"` 走纯本地路径，不走网络。实测单次 **0.075ms**（200 次 15.0ms）。
+
+## 安装
+
+```bash
+cd /data/dsh/profiles/web
+# 把本包放进 vendor（不要放临时目录，见下方"坑"）
+mkdir -p vendor
+cp -r /workspace/DSH/dsh-connect-workbuddy-lanes vendor/dsh-connect-workbuddy-lanes
+```
+
+`package.json` 加依赖与 bundle：
+
+```json
+"dependencies": { "dsh-connect-workbuddy-lanes": "file:vendor/dsh-connect-workbuddy-lanes" },
+"dsh": { "profile": { "bundles": [ "…", "dsh-connect-workbuddy", "dsh-connect-workbuddy-lanes" ] } }
+```
+
+```bash
+dsh plugin --profile web install
+```
+
+装完**完全退出再启动 DSH**（宿主插件不做热重载）。
+
+## 配置
+
+写在 profile 的 `cordis.patch.yml`：
+
+```yaml
+- id: dsh-connect-workbuddy-lanes
+  name: dsh-connect-workbuddy-lanes
+  config:
+    lanes:
+      - id: pool
+        region: cn
+        mode: priority
+        order:
+          - <account-id-1>
+          - <account-id-2>
+      - id: cheap
+        region: cn
+        mode: round-robin
+        order:
+          - <account-id-2>
+      - id: fixed
+        region: cn
+        mode: manual
+        pinned: <account-id-4>
+        label: WorkBuddy · 固定号
+```
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `id` | `lane-N` | 稳定标识；provider 名由它派生 |
+| `provider` | `workbuddy-<id>` | 必须匹配 `/^[a-z][a-z0-9-]*$/`，非法值自动回落到派生名 |
+| `label` | `WorkBuddy · <id>` | 模型选择器里的分组名 |
+| `region` | `cn` | `cn` / `global` |
+| `mode` | `priority` | `priority` / `round-robin` / `manual` |
+| `order` | `[]` | 账号 id 优先顺序；未列出的账号自动追加在后 |
+| `pinned` | — | 仅 `manual` 有效 |
+| `enabled` | `true` | `false` 时该 lane 从选择器消失，配置保留 |
+
+每一项的非法值都**降级到默认**而不是抛错——手工编辑、旧版本写入、未来版本写入，对插件都是同一个"读不懂就用默认"。
+
+### 定时任务用哪个账号
+
+lane 注册后，新建任务时模型选择器里会多出 `WorkBuddy · <label>` 分组：
+
+```
+provider: workbuddy-fixed
+model:    hy4flash-free
+```
+
+选它就等于"这条任务永远用那条 lane 的账号"。**不需要给 automation 加任何字段。**
+
+## 卡片的只读接口
+
+```
+GET /plugins/dsh-connect-workbuddy-lanes/status
+GET /plugins/dsh-connect-workbuddy-lanes/accounts?region=cn
+```
+
+两条都只读，只接受回环 Host + 回环 Origin，`cache-control: no-store`。账号列表直接读原插件的 store，**不维护第二份副本**——所以不会出现"卡片说 A、实际计费 B"。
+
+**改排序只改本插件自己的 settings**，不碰 vault、不碰原插件设置、不碰 probe 文件。
+
+## 与原插件的关系
+
+| 项目 | 归属 |
+|---|---|
+| 凭据 vault | 原插件（**唯一写者**） |
+| 探测结果 `.workbuddy-pool.<region>.json` | 原插件（本插件只读） |
+| 上游传输 / 11128 救援 / 流式 | 原插件 |
+| thinking 修复 / 上下文折叠 / 图片预算 | 原插件 |
+| **排序规则 `rankPool`** | 原插件 |
+| **多套排序（lane）** | **本插件** |
+| lane 的 order / mode / pinned | 本插件 |
+
+### 建议的安全配置
+
+```yaml
+- id: dsh-connect-workbuddy
+  config:
+    regions:
+      cn:
+        enabled: false          # 撤掉原插件的 provider，避免模型选择器里两套并存
+        pool:
+          enabled: false        # 关掉原插件的池自动选号
+          autoCheckin: false    # 关掉后台写请求
+```
+
+原插件的**设置卡片仍然可用**（扫码加账号、看积分、签到），因为它与 provider 注册是两件事。
+
+## 已知限制
+
+- **每个 lane 一个 shim、一个监听端口。** 实测 3 条 lane 同时挂载 227ms，4 条 shim 可同时监听/列模型/关闭。lane 数上到 10+ 需要先测资源占用。
+- **同一账号出现在多条 lane 时会各自计费**，这是设计意图，不是 bug——但意味着总消耗是各 lane 之和。
+- **`round-robin` 游标是进程内的**，重启归零。它不落盘，因为"轮转到第几个"是运行时事实，不是用户偏好。
+- **依赖原插件的导出面。** `workBuddyWebStatus` 的 `deps` 不是公开契约；上游删符号时会抛 `UpstreamUnavailableError` 并在日志里点名缺哪个，而不是静默错乱。
+- **`[::1]` 与 `::1` 两种写法都接受**，因为不同 Node 版本的 URL 解析对 IPv6 方括号处理不一致。
+
+## 测试
+
+```bash
+node --test test/*.test.mjs
+```
+
+51 项。其中 4 项是**真实上游集成测试**（真 vault + 真 rankPool），原插件不可解析时自动跳过；在装了原插件的环境里全部执行。覆盖：
+
+- 三种 mode 的选择语义（含"不可用账号永不被选"的反向断言）
+- order 合并/去重/悬挂 id 清理
+- 配置归一化的每一条降级路径
+- 路由的回环边界（Host / Origin / IPv6 / 方法 / 未知路径）
+- 上游缺失、缺导出、版本未知三种降级
+- rankPool 真的按我们给的 order 排（正序 vs 反序镜像断言）
+
+## 许可
+
+MIT。

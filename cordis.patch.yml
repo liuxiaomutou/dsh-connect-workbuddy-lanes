@@ -1,0 +1,5 @@
+# Registers the lane providers. The accounts themselves are still owned and
+# written by dsh-connect-workbuddy; this bundle only reads them.
+- insert:
+    - id: dsh-connect-workbuddy-lanes
+      name: dsh-connect-workbuddy-lanes

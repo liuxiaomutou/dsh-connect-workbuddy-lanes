@@ -1,0 +1,58 @@
+# 直接粘进 /data/dsh/profiles/web/cordis.patch.yml 的数组里。
+#
+# 账号 id 用这条查询（只读、只接受回环请求）：
+#   curl -s 'http://127.0.0.1:3080/plugins/dsh-connect-workbuddy-lanes/accounts?region=cn' \
+#     -H 'Origin: http://127.0.0.1:3080' | jq -r '.accounts[] | "\(.id)  \(.accountName)"'
+#
+# 下面的 <account-id-N> 全部替换成上面查出来的值。
+
+- id: dsh-connect-workbuddy-lanes
+  name: dsh-connect-workbuddy-lanes
+  config:
+    lanes:
+      # 默认 lane：等价原插件的池行为（排序第一个可用的，失败往下走）
+      - id: pool
+        label: WorkBuddy · 池
+        region: cn
+        mode: priority
+        order:
+          - <account-id-1>
+          - <account-id-2>
+          - <account-id-3>
+          - <account-id-4>
+
+      # 分摊 lane：在余额最多的两个号之间轮转
+      - id: cheap
+        label: WorkBuddy · 分摊
+        region: cn
+        mode: round-robin
+        order:
+          - <account-id-3>
+          - <account-id-2>
+
+      # 固定 lane：给定时任务用，永远花同一个号；
+      # 该号不可用时报错不换号（预算可控）
+      - id: fixed
+        label: WorkBuddy · 固定号
+        region: cn
+        mode: manual
+        pinned: <account-id-4>
+        order: []
+
+      # 停用的 lane 保留配置，但从模型选择器消失
+      - id: night
+        label: WorkBuddy · 夜间
+        region: cn
+        mode: priority
+        enabled: false
+        order: []
+
+# 同时建议把原插件的 provider 撤掉，避免选择器里两套并存：
+# - id: dsh-connect-workbuddy
+#   config:
+#     regions:
+#       cn:
+#         enabled: false
+#         pool:
+#           enabled: false
+#           autoCheckin: false
