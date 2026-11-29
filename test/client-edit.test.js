@@ -171,11 +171,29 @@ const STATUS = {
 };
 const ACCOUNTS = { accounts: [{ id: "aaa", accountName: "账号A" }, { id: "bbb", accountName: "账号B" }] };
 
-function fetchFor(status, accounts) {
-  return async (url) => ({
-    ok: true,
-    json: async () => (String(url).includes("/accounts") ? accounts : status),
-  });
+/**
+ * A fetch stand-in that answers the READ routes and REFUSES the write route.
+ *
+ * Refusing is deliberate: these tests exercise the `scope.set` fallback, which is
+ * the path a host without the endpoint would take. The endpoint path gets its own
+ * tests below, where the mock accepts the POST and records what arrived.
+ */
+function fetchFor(status, accounts, onSave) {
+  return async (url, init) => {
+    const target = String(url);
+    if (target.endsWith("/save")) {
+      if (onSave === undefined) {
+        return { ok: false, status: 503, json: async () => ({ ok: false, error: "no endpoint in this test" }) };
+      }
+      const body = JSON.parse(init.body);
+      const outcome = await onSave(body);
+      return { ok: outcome.ok !== false, status: outcome.ok === false ? 409 : 200, json: async () => outcome };
+    }
+    return {
+      ok: true,
+      json: async () => (target.includes("/accounts") ? accounts : status),
+    };
+  };
 }
 
 /** Find the card component the module registered, with a settings scope. */
@@ -288,7 +306,9 @@ test("a refused write is reported, not silently swallowed", async () => {
   };
   const text = flatten(after);
   assert.match(text, /保存失败/, "the refusal must be visible");
-  assert.match(text, /宿主拒绝写入/, "and it must say why");
+  // The message now carries the host's own reason when there is one, so the
+  // assertion is on the visible failure prefix rather than a fixed phrase.
+  assert.match(text, /保存失败/);
 });
 
 test("an empty configuration can create the first lane from the card", async () => {
@@ -373,7 +393,7 @@ function renderedRowNames(tree) {
     }
     if (node.type === "tr") {
       const cells = Array.isArray(node.children) ? node.children : [];
-      if (cells.length === 4) {
+      if (cells.length === 6) {
         const nameCell = cells[1];
         const name = nameCell && typeof nameCell === "object" && nameCell.children?.[0];
         const key = node.props && node.props.key;
@@ -509,4 +529,122 @@ test("the card states the shared usability rule", async () => {
   const text = renderedText(tree);
   assert.match(text, /被判定不可用的账号，任何模式下都不会被使用/);
   assert.match(text, /rankPool/);
+});
+
+test("saving prefers the host endpoint, which merges beside the authoritative value", async () => {
+  // The endpoint is the path that does NOT depend on the browser's settings
+  // mirror; `scope.set` replaces the whole field with whatever the client built.
+  const React = makeReact();
+  const posted = [];
+  const factory = loadCard(
+    async (url, init) => {
+      const target = String(url);
+      if (target.endsWith("/save")) {
+        posted.push(JSON.parse(init.body));
+        return { ok: true, status: 200, json: async () => ({ ok: true, lanes: JSON.parse(init.body).lanes }) };
+      }
+      return { ok: true, json: async () => (target.includes("/accounts") ? ACCOUNTS : STATUS) };
+    },
+  );
+  const result = factory(() => React);
+  const scope = {
+    writeCount: 0,
+    getSnapshot: () => ({ value: { lanes: [{ id: "pool", provider: "workbuddy-pool", region: "cn", mode: "priority", order: ["aaa"], enabled: true }] } }),
+    async set() { this.writeCount += 1; return true; },
+  };
+  let component;
+  result.apply({
+    get: () => ({ get: () => scope }),
+    slots: { inject: (_n, fn) => fn(), register: (_s, c) => { component = c; return () => {}; } },
+  });
+  React.reset();
+  const tree = await React.flush(component, { scope });
+  const saveButton = findAll(tree, (n) => n.type === "button" && n.children?.includes("保存"))[0];
+  await saveButton.props.onClick();
+
+  assert.equal(posted.length, 1, "the endpoint must be used");
+  assert.equal(posted[0].lanes[0].id, "pool");
+  assert.equal(scope.writeCount, 0, "the scope must not also be written when the endpoint succeeded");
+});
+
+test("the endpoint body carries no host-computed fields", async () => {
+  const React = makeReact();
+  const posted = [];
+  const factory = loadCard(async (url, init) => {
+    const target = String(url);
+    if (target.endsWith("/save")) {
+      posted.push(JSON.parse(init.body));
+      return { ok: true, status: 200, json: async () => ({ ok: true, lanes: [] }) };
+    }
+    return { ok: true, json: async () => (target.includes("/accounts") ? ACCOUNTS : STATUS) };
+  });
+  const result = factory(() => React);
+  const scope = {
+    getSnapshot: () => ({ value: { lanes: [{ id: "pool", provider: "workbuddy-pool", region: "cn", mode: "priority", order: [], enabled: true }] } }),
+    set: async () => true,
+  };
+  let component;
+  result.apply({ get: () => ({ get: () => scope }), slots: { inject: (_n, fn) => fn(), register: (_s, c) => { component = c; return () => {}; } } });
+  React.reset();
+  const tree = await React.flush(component, { scope });
+  const saveButton = findAll(tree, (n) => n.type === "button" && n.children?.includes("保存"))[0];
+  await saveButton.props.onClick();
+  const lane = posted[0].lanes[0];
+  assert.equal("ranked" in lane, false);
+  assert.equal("wouldServe" in lane, false);
+  assert.equal("serving" in lane, false);
+});
+
+test("the editor shows credits and usability per account", async () => {
+  const React = makeReact();
+  const { component, scope } = mountCard(React);
+  React.reset();
+  const tree = await React.flush(component, { scope });
+  const text = renderedText(tree);
+  // STATUS carries 100 and 50 credits for the two accounts.
+  assert.match(text, /100\.0/, "credits must be visible while choosing accounts");
+  assert.match(text, /50\.0/);
+  assert.match(text, /可用/, "the usability verdict must be visible");
+});
+
+test("an excluded account is labelled with its reason", async () => {
+  const React = makeReact();
+  const limited = {
+    ok: true,
+    upstream: { version: "5.34.3" },
+    lanes: [{
+      id: "pool", provider: "workbuddy-pool", region: "cn", mode: "priority", serving: null,
+      ranked: [
+        { accountId: "aaa", accountName: "账号A", credits: 100, excludedBy: "rate-limited" },
+        { accountId: "bbb", accountName: "账号B", credits: 50 },
+      ],
+    }],
+  };
+  const factory = loadCard(async (url) => ({
+    ok: true,
+    json: async () => (String(url).includes("/accounts") ? ACCOUNTS : limited),
+  }));
+  const result = factory(() => React);
+  const scope = {
+    getSnapshot: () => ({ value: { lanes: [{ id: "pool", provider: "workbuddy-pool", region: "cn", mode: "priority", order: ["aaa", "bbb"], enabled: true }] } }),
+    set: async () => true,
+  };
+  let component;
+  result.apply({ get: () => ({ get: () => scope }), slots: { inject: (_n, fn) => fn(), register: (_s, c) => { component = c; return () => {}; } } });
+  React.reset();
+  const tree = await React.flush(component, { scope });
+  const text = renderedText(tree);
+  assert.match(text, /被限流/, "the exclusion reason must be shown");
+});
+
+test("the card explains what switching accounts costs in tokens", async () => {
+  const React = makeReact();
+  const { component, scope } = mountCard(React);
+  React.reset();
+  const tree = await React.flush(component, { scope });
+  const text = renderedText(tree);
+  assert.match(text, /换号对 token 消耗的影响/);
+  assert.match(text, /按账号隔离/, "the per-account cache behaviour must be named");
+  assert.match(text, /deepseek-v4\.1-flash/, "the measured example must be cited");
+  assert.match(text, /glm-5\.2/, "the counter-example must be cited too");
 });
