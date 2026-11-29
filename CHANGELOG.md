@@ -1,5 +1,49 @@
 # Changelog
 
+## 0.7.3
+
+### 修复：整条路由链从未注册，卡片读不到自己的数据
+
+**这是「积分和状态全空」「/status 打不开」的真正根因。**
+
+插件只声明了 `inject = ["llm"]`，但代码里读的是 `ctx.webServer` 与 `ctx.get("settings")`。
+Cordis 对服务是**按声明门控**的：没声明就拿到 `undefined`，而不是抛错。于是路由注册那段
+被静默跳过，`/status`、`/accounts`、`/save` 三条全部不存在。
+
+三个症状因此是同一个原因：
+
+| 症状 | 实际发生了什么 |
+|---|---|
+| `/status` 打不开 | 路由不存在 |
+| 积分与状态全空 | 卡片从没拿到数据，不是数据没算出来 |
+| 保存失败「没有 settings entry」 | 写路由也不存在，客户端的 `fetch` 落到 404 |
+
+上游插件声明的是 `inject = ["llm", "settings"]`，它用 `ctx.webServer` 能工作是因为宿主
+已把 `webServer` 提供给已激活的插件；本插件此前连 `settings` 都没声明，服务访问全部落空。
+
+现在声明：`["llm", "settings", "webServer"]`。
+
+> **教训**：`ctx.xxx` 为 `undefined` 这件事，在 Cordis 里不是错误，是**配置**。任何
+> 「功能不生效但不报错」的现象，先看 inject 声明。
+
+### 仍然需要你手工加一次配置块
+
+`bundles` 里有本插件，但 profile 的 `cordis.patch.yml` 里没有对应的 `config` 条目，
+所以宿主没有为它建立可配置 namespace —— 这是保存失败的最后一道门：
+
+```yaml
+- id: dsh-connect-workbuddy-lanes
+  name: dsh-connect-workbuddy-lanes
+  config:
+    lanes: []
+```
+
+加完重启，卡片里就能新建/删除/排序/保存。
+
+### 测试
+
+新增 `inject` 3 项：每个被读取的服务都必须在 `inject` 里声明、`inject` 是字符串数组、
+用带 `webServer` 的 ctx 挂载后三条路由都真的注册了。全套 138 项。
 ## 0.7.2
 
 ### 新增：读不到积分时把原因显示出来
