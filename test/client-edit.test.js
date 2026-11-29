@@ -462,3 +462,51 @@ test("the create button sits above the editor and save sits below it", async () 
   assert.ok(order.indexOf("create") < order.indexOf("save"), "create must precede save");
   assert.ok(order.indexOf("delete") < order.indexOf("save"), "delete must sit above the commit bar");
 });
+
+/** Flatten every string in a rendered tree. */
+function renderedText(tree) {
+  const parts = [];
+  const visit = (node, depth) => {
+    if (!node || typeof node !== "object" || depth > 30) return;
+    if (Array.isArray(node)) { node.forEach((c) => visit(c, depth + 1)); return; }
+    const children = Array.isArray(node.children) ? node.children : [];
+    for (const child of children) if (typeof child === "string") parts.push(child);
+    if (typeof node.type === "function") { visit(node.type(node.props), depth + 1); return; }
+    visit(node.children, depth + 1);
+  };
+  visit(tree, 0);
+  return parts.join(" ");
+}
+
+test("the card explains all three modes", async () => {
+  const React = makeReact();
+  const { component, scope } = mountCard(React);
+  React.reset();
+  const tree = await React.flush(component, { scope });
+  const text = renderedText(tree);
+  for (const label of ["按顺序（priority）", "轮转（round-robin）", "固定（manual）"]) {
+    assert.ok(text.includes(label), `missing mode label: ${label}`);
+  }
+});
+
+test("the card states that round-robin is NOT an upstream feature", async () => {
+  // The upstream plugin has no rotation at all (its 3.2.0 release removed the
+  // "automatic rotation" feature on purpose). Claiming otherwise would leave the
+  // reader believing the two plugins behave the same when they do not.
+  const React = makeReact();
+  const { component, scope } = mountCard(React);
+  React.reset();
+  const tree = await React.flush(component, { scope });
+  const text = renderedText(tree);
+  assert.match(text, /原插件没有轮转/, "the card must not imply upstream has rotation");
+});
+
+test("the card states the shared usability rule", async () => {
+  const React = makeReact();
+  const { component, scope } = mountCard(React);
+  React.reset();
+  const tree = await React.flush(component, { scope });
+  const text = renderedText(tree);
+  assert.match(text, /被判定不可用的账号，任何模式下都不会被使用/);
+  assert.match(text, /rankPool/);
+});
