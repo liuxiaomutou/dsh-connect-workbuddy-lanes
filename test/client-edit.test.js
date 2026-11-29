@@ -987,7 +987,11 @@ test("the upstream-provider switch is rendered and explains its scope", async ()
   assert.match(text, /原插件设置/, "the switch must reference the upstream settings");
 });
 
-test("toggling the switch writes adoptModelPicker together with the lanes", async () => {
+test("ticking the switch saves immediately, with no commit step", async () => {
+  // A checkbox is a two-state control whose state is visible: if the write fails the
+  // box snaps back and the user learns the truth. Requiring a separate save step for
+  // one boolean added a failure mode (tick, forget, wonder why two entries remain)
+  // without protecting anything.
   const React = makeReact();
   const posted = [];
   const factory = loadCard(async (url, init) => {
@@ -1007,22 +1011,45 @@ test("toggling the switch writes adoptModelPicker together with the lanes", asyn
   result.apply({ get: () => ({ get: () => scope }), slots: { inject: (_n, fn) => fn(), register: (slot, c) => { if (slot && slot.name === "settings.section") component = c; return () => {}; } } });
   React.reset();
   const tree = await React.flush(component, { scope });
-  // The switch is the ONLY checkbox outside the lane editor: the account checkboxes
-  // live behind 编辑, and the editor is collapsed here.
   const checkbox = findAll(tree, (n) => n.type === "input" && n.props.type === "checkbox")[0];
-  assert.ok(checkbox !== undefined, "the switch must be an unchecked checkbox by default");
-  checkbox.props.onChange({ target: { checked: true } });
+  assert.ok(checkbox !== undefined, "the switch must render");
 
-  const after = await React.flush(component, { scope });
-  const doneButton = findAll(after, (n) => n.type === "button" && n.children?.includes("完成"))[0]
-    || findAll(after, (n) => n.type === "button" && n.children?.includes("编辑"))[0];
-  if (findAll(after, (n) => n.type === "button" && n.children?.includes("完成")).length === 0) {
-    await openFirstEditor(React, component, { scope });
+  // ONE action: tick it. No 完成, no 保存.
+  await checkbox.props.onChange({ target: { checked: true } });
+
+  assert.equal(posted.length, 1, "ticking must write without a second action");
+  assert.deepEqual(posted[0].adoptModelPicker, { enabled: true });
+  assert.equal(posted[0].lanes.length, 1, "the lanes travel unchanged, so a switch cannot reorder them");
+});
+
+test("a failed switch write puts the checkbox back", async () => {
+  const React = makeReact();
+  const factory = loadCard(async (url) => {
+    const target = String(url);
+    if (target.endsWith("/save")) {
+      return { ok: false, status: 409, json: async () => ({ ok: false, error: "settings refused" }) };
+    }
+    return { ok: true, json: async () => (target.includes("/accounts") ? ACCOUNTS : STATUS) };
+  });
+  const result = factory(() => React);
+  const scope = {
+    getSnapshot: () => ({ value: { lanes: [{ id: "pool", provider: "workbuddy-pool", label: "L", region: "cn", mode: "priority", order: ["aaa"], enabled: true }] } }),
+    set: async () => false,
+  };
+  let component;
+  result.apply({ get: () => ({ get: () => scope }), slots: { inject: (_n, fn) => fn(), register: (slot, c) => { if (slot && slot.name === "settings.section") component = c; return () => {}; } } });
+  React.reset();
+  let tree = await React.flush(component, { scope });
+  const checkbox = findAll(tree, (n) => n.type === "input" && n.props.type === "checkbox")[0];
+  await checkbox.props.onChange({ target: { checked: true } });
+
+  for (let i = 0; i < 20; i += 1) {
+    tree = await React.flush(component, { scope });
+    const current = findAll(tree, (n) => n.type === "input" && n.props.type === "checkbox")[0];
+    if (current !== undefined && current.props.checked === false) break;
+    await new Promise((resolve) => setTimeout(resolve, 50));
   }
-  const finalTree = await React.flush(component, { scope });
-  const done = findAll(finalTree, (n) => n.type === "button" && n.children?.includes("完成"))[0];
-  await done.props.onClick();
-
-  assert.equal(posted.length, 1);
-  assert.deepEqual(posted[0].adoptModelPicker, { enabled: true }, "the switch is committed with the lanes");
+  const after = findAll(tree, (n) => n.type === "input" && n.props.type === "checkbox")[0];
+  assert.equal(after.props.checked, false, "a failed write must not leave the box ticked");
+  assert.match(renderedText(tree), /保存失败/, "and it must say why");
 });

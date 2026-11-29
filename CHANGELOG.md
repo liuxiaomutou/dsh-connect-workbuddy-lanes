@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.16.1
+
+### 修复：每次请求都 500「sessionConversationIdEnabled is not a function」
+
+`sessionConversationId` 传给 shim 时是**布尔值 `false`**，而 shim 把它当函数调用：
+
+```js
+if (sessionConversationIdEnabled?.() !== true) return void 0;
+```
+
+可选调用 `?.()` 只挡 `null` / `undefined`，**不挡 `false`** —— `false?.()` 直接抛 TypeError。
+于是每个请求都以 `500 internal: TypeError` 失败，重试 5 次、退避 8 秒。
+
+现在传 `() => false`。它本来就是函数式的原因：上游实时读它，所以开关不用重启就生效。
+
+> 这类错误的共性是**跨边界没有类型检查**：shim 是普通函数，从 options 上读属性，谁都没法在
+> 编译期发现传错了形状。所以新增了一条源码级测试：`sessionConversationId` 必须是函数表达式，
+> 任何写成裸布尔的改动都会在测试里变红。
+
+### 修复：开关不需要再点保存
+
+0.13.0 已经删掉了全局「保存」按钮，但开关的说明还写着「改动需要点「保存」生效」——**一句指向
+不存在按钮的文案**。
+
+现在勾选即写：
+
+- 勾上/取消 → 立刻发一次窄写入（只带开关和原样的 lane 列表）
+- 成功：「✓ 已隐藏原插件的 provider」/「✓ 已恢复原插件的 provider」
+- 失败：**复选框弹回原状** 并显示原因——留着已勾选的样子而实际没存，是这个交互最不该出现的
+  结果
+
+窄写入的意义：翻转一个开关不可能连带改动任何 lane 的顺序或内容。
+
+### 测试
+
+新增 `shim-option-shapes` 3 项（含 `false?.()` 会抛错这条机制的直测、函数形状的源码守卫）；
+开关两条改写为「勾选即保存」与「失败回滚」。全套 180 项。
 ## 0.16.0
 
 ### 新增：隐藏原插件 provider 的开关
