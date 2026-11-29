@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.11.0
+
+### 修复：lane 暴露了原插件没有勾选的模型
+
+截图里 lane 分组列出了 Hy3 / GLM-5v-Turbo / GLM-5.3，而原插件的卡片里这些都没勾。
+
+原因：lane 的 `WorkBuddyCatalog` 一直停在**静态兜底名册**上，也就是网关发布的全部模型。
+原插件的勾选（`regions.<region>.enabledModelIds`）从来没有被应用过，所以两边对「这个账号有
+哪些模型」给出了不同答案——而且从 lane 选一个被关掉的模型，会真的按它计费。
+
+修法：复用原插件自己的两步——
+
+1. `client.fetchModels(credential, undefined, enabledModelIds)` 取名册
+2. `deriveCatalog(roster, new Set(enabledModelIds), contextBudgets)` 投影
+
+`deriveCatalog` 是**原插件卡片用的同一个函数**，所以两边的规则天然一致，包括「空选择 = 用
+内置默认规则」这条语义（不是「什么都不给」）。
+
+本机实测：
+
+```
+原插件勾选 (5): hy4flash-free, deepseek-v4.1-flash, glm-5.4, glm-5.3-flash, minimax-m3.1-flash
+lane 暴露  (5): hy4flash-free, deepseek-v4.1-flash, glm-5.4, glm-5.3-flash, minimax-m3.1-flash
+多出来的: （无）
+```
+
+上下文预算（`contextBudgets`）也一并继承，这样 lane 里每个模型的窗口与上游一致。
+
+### 顺带
+
+- 名册读取失败时退回静态兜底并记一条 warn——与原插件同一种降级，不会让 lane 起不来。
+- 名册只在**构建 lane 时**取一次，不在请求路径上。
+
+### 测试
+
+新增 `model-selection` 2 项：lane 暴露的模型必须精确等于上游勾选集（不允许有多余项）、
+空勾选时不能把目录清空。全套 155 项。
 ## 0.10.0
 
 ### 布局重构：lane 默认折叠为摘要卡，点「编辑」才展开
