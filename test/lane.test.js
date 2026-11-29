@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chooseAccount, orderWithPin } from "../lib/lane.mjs";
+import { chooseAccount, orderWithPin } from "../lib/lane.js";
 
 /** A ranked row, best-first. */
 const row = (id, excludedBy) => ({ accountId: id, accountName: id, ...(excludedBy ? { excludedBy } : {}) });

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createRoutes, STATUS_PATH, ACCOUNTS_PATH, isLoopbackRequest, hostNameOf } from "../lib/routes.mjs";
+import { createRoutes, STATUS_PATH, ACCOUNTS_PATH, isLoopbackRequest, hostNameOf } from "../lib/routes.js";
 
 function fakeReq(url, { host = "127.0.0.1:3080", origin = "http://127.0.0.1:3080", method = "GET" } = {}) {
   return { url, method, headers: { host, ...(origin === undefined ? {} : { origin }) } };

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { normalizeSettings, normalizeLane, activeLanes, laneOfProvider, providerIdOf, LANE_MODES } from "../lib/config.mjs";
+import { normalizeSettings, normalizeLane, activeLanes, laneOfProvider, providerIdOf, LANE_MODES } from "../lib/config.js";
 
 test("an empty document is a valid empty lane set", () => {
   assert.deepEqual(normalizeSettings(undefined), { lanes: [] });

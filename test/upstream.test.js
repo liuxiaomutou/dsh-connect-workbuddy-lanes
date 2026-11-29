@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { loadUpstream, resetUpstreamCache, UpstreamUnavailableError, UPSTREAM_PACKAGE } from "../lib/upstream.mjs";
+import { loadUpstream, resetUpstreamCache, UpstreamUnavailableError, UPSTREAM_PACKAGE } from "../lib/upstream.js";
 
 test("a missing upstream raises a typed error naming the reason", async () => {
   resetUpstreamCache();

@@ -8,8 +8,8 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { loadUpstream, resetUpstreamCache, rankLane, firstUsable } from "../lib/upstream.mjs";
-import { chooseAccount } from "../lib/lane.mjs";
+import { loadUpstream, resetUpstreamCache, rankLane, firstUsable } from "../lib/upstream.js";
+import { chooseAccount } from "../lib/lane.js";
 
 let api;
 let skip = false;

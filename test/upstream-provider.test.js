@@ -5,7 +5,7 @@ import {
   regionEnabledOf,
   setUpstreamRegionEnabled,
   manualDisableSnippet,
-} from "../lib/upstream-provider.mjs";
+} from "../lib/upstream-provider.js";
 
 /** A settings service stand-in that records every mutate call. */
 function fakeSettings({ rows, fail } = {}) {
