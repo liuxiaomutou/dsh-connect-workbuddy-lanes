@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.2.1
+
+### 修复：空配置导致整个 bundle 启用失败
+
+报错原文：
+
+```
+启用失败：dsh: warning: 1 entry did not activate dsh-connect-workbuddy-lanes
+(dsh-connect-workbuddy-lanes): LlmError: a configurable-provider registration
+must declare at least one provider
+```
+
+**根因**：`publish()` 在没有 lane 时调用 `registerConfigurableProviders([])`，
+而宿主明确拒绝空注册（`dsh-llm/lib/index.js:1984` throws `INVALID_DIRECTORY`），
+异常发生在 fiber 内，整个插件因此无法激活。首次安装的配置是空的，所以第一次
+启用就必然踩中。
+
+**修法**：没有 lane 时不注册任何东西，只给一条 info 说明怎么启用。宿主那边
+「没有 configurable provider」本身就是「没有 provider」，而更早的注册已经由
+disposer 撤掉，不需要再拿空数组去覆盖。
+
+### 修复：dispose 未暴露，shim 端口无人关闭
+
+`apply()` 返回的对象原先没有 `dispose`。宿主卸载时会走 fiber effect 清理，
+但直接调用 `apply()` 的调用方（测试、脚本）没有任何办法停掉 shim，进程永不退出
+——测试套件因此在真实上游环境下挂住。
+
+现在把 disposer 提成具名 `dispose` 并暴露出来，幂等，重复调用安全。
+
+### 测试
+
+新增 `test/mount-empty.test.js` 7 项。宿主替身会**主动执行**真实的两条规则
+（`registerAdapter([])` 与 `registerConfigurableProviders([])` 都抛错），
+所以「空注册」这类回归无法蒙混过关。全套 75 项。
+
 ## 0.2.0
 
 ### 新增开关 `adoptModelPicker`（默认关闭）
