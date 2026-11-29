@@ -305,8 +305,8 @@ test("unchecking an account removes it from THAT lane's order", async () => {
   const checkboxes = findAll(tree, (n) => n.type === "input" && n.props.type === "checkbox");
   checkboxes[0].props.onChange();
   const after = await React.flush(component, { scope });
-  const saveButton = findAll(after, (n) => n.type === "button" && n.children?.includes("保存"))[0];
-  await saveButton.props.onClick();
+  const doneButton = findAll(after, (n) => n.type === "button" && n.children?.includes("完成"))[0];
+  await doneButton.props.onClick();
   assert.equal(scope.writes.length, 1);
   assert.equal(scope.writes[0].field, "lanes");
   assert.deepEqual(scope.writes[0].value[0].order, ["bbb"], "the checked-out account is gone");
@@ -320,8 +320,8 @@ test("changing the mode writes that mode and keeps the order", async () => {
   const select = findAll(tree, (n) => n.type === "select")[0];
   select.props.onChange({ target: { value: "round-robin" } });
   const after = await React.flush(component, { scope });
-  const saveButton = findAll(after, (n) => n.type === "button" && n.children?.includes("保存"))[0];
-  await saveButton.props.onClick();
+  const doneButton = findAll(after, (n) => n.type === "button" && n.children?.includes("完成"))[0];
+  await doneButton.props.onClick();
   assert.equal(scope.writes[0].value[0].mode, "round-robin");
   assert.deepEqual(scope.writes[0].value[0].order, ["aaa", "bbb"]);
 });
@@ -331,8 +331,8 @@ test("the saved payload carries only the fields this card owns", async () => {
   const { component, scope } = mountCard(React);
   React.reset();
   const tree = await openFirstEditor(React, component, { scope });
-  const saveButton = findAll(tree, (n) => n.type === "button" && n.children?.includes("保存"))[0];
-  await saveButton.props.onClick();
+  const doneButton = findAll(tree, (n) => n.type === "button" && n.children?.includes("完成"))[0];
+  await doneButton.props.onClick();
   const lane = scope.writes[0].value[0];
   assert.deepEqual(Object.keys(lane).sort(), ["enabled", "id", "label", "mode", "order", "provider", "region"].filter((k) => k in lane).sort());
   // The ranking the host computed must never be echoed back as configuration.
@@ -346,8 +346,8 @@ test("a successful save re-reads the host so the ranking reflects the new order"
   const { component, scope } = mountCard(React);
   React.reset();
   const tree = await openFirstEditor(React, component, { scope });
-  const saveButton = findAll(tree, (n) => n.type === "button" && n.children?.includes("保存"))[0];
-  await saveButton.props.onClick();
+  const doneButton = findAll(tree, (n) => n.type === "button" && n.children?.includes("完成"))[0];
+  await doneButton.props.onClick();
   const after = await React.flush(component, { scope });
   assert.ok(findAll(after, (n) => n.children?.includes("✓ 已保存")).length > 0, "the save must be acknowledged");
 });
@@ -362,8 +362,8 @@ test("a refused write is reported, not silently swallowed", async () => {
   const scope = refusingScope;
   React.reset();
   const tree = await openFirstEditor(React, component, { scope });
-  const saveButton = findAll(tree, (n) => n.type === "button" && n.children?.includes("保存"))[0];
-  await saveButton.props.onClick();
+  const doneButton = findAll(tree, (n) => n.type === "button" && n.children?.includes("完成"))[0];
+  await doneButton.props.onClick();
   const after = await React.flush(component, { scope });
   // The message is "保存失败：" + <error>, so it is a MIXED child list rather
   // than one string — match on the leading text of any string child instead.
@@ -417,8 +417,8 @@ test("an empty configuration can create the first lane from the card", async () 
 
   addButton.props.onClick();
   const withLane = await React.flush(component, { scope: emptyScope });
-  const saveButton = findAll(withLane, (n) => n.type === "button" && n.children?.includes("保存"))[0];
-  await saveButton.props.onClick();
+  const doneButton = findAll(withLane, (n) => n.type === "button" && n.children?.includes("完成"))[0];
+  await doneButton.props.onClick();
 
   assert.equal(emptyScope.writes.length, 1, "the new lane must be written");
   const lanes = emptyScope.writes[0].value;
@@ -440,10 +440,10 @@ test("a lane can be removed from the card", async () => {
   const tree = await openFirstEditor(React, component, { scope });
   const removeButton = findAll(tree, (n) => n.type === "button" && n.children?.includes("删除"))[0];
   assert.ok(removeButton !== undefined, "each lane must offer a remove button");
-  removeButton.props.onClick();
-  const after = await React.flush(component, { scope });
-  const saveButton = findAll(after, (n) => n.type === "button" && n.children?.includes("保存"))[0];
-  await saveButton.props.onClick();
+  // Delete commits by itself: it closes the editor, so leaving the change in the
+  // draft would give the user no visible way to save it.
+  await removeButton.props.onClick();
+  await React.flush(component, { scope });
   assert.deepEqual(scope.writes[0].value, [], "removing the only lane writes an empty list");
 });
 
@@ -462,8 +462,8 @@ test("the lane id is NOT editable, but the display name is", async () => {
   assert.ok(nameInput !== undefined, "the display name must be editable");
   nameInput.props.onChange({ target: { value: "新名字" } });
   const after = await React.flush(component, { scope });
-  const saveButton = findAll(after, (n) => n.type === "button" && n.children?.includes("保存"))[0];
-  await saveButton.props.onClick();
+  const doneButton = findAll(after, (n) => n.type === "button" && n.children?.includes("完成"))[0];
+  await doneButton.props.onClick();
   assert.equal(scope.writes[0].value[0].label, "新名字");
   assert.equal(scope.writes[0].value[0].id, "pool", "the id must be unchanged");
 });
@@ -484,8 +484,8 @@ test("clicking ↓ MOVES THE ROW, not just the number", async () => {
   const after = await React.flush(component, { scope });
   assert.deepEqual(renderedRowNames(after), ["账号B", "账号A"], "the rows must swap on screen");
 
-  const saveButton = findAll(after, (n) => n.type === "button" && n.children?.includes("保存"))[0];
-  await saveButton.props.onClick();
+  const doneButton = findAll(after, (n) => n.type === "button" && n.children?.includes("完成"))[0];
+  await doneButton.props.onClick();
   assert.equal(JSON.stringify(scope.writes[0].value[0].order), JSON.stringify(["bbb", "aaa"]));
 });
 
@@ -518,27 +518,36 @@ test("an unselected account renders below the selected ones", async () => {
   assert.deepEqual(renderedRowNames(tree), ["账号B", "账号A"]);
 });
 
-test("create sits above the editor, save below it, and each lane offers 编辑", async () => {
+test("there is no global save button — each editor commits with 完成", async () => {
+  // Editing is per-lane and bounded by 编辑/完成, so a second global commit control
+  // was a second answer to the same question: pressable with no editor open (saving
+  // nothing), and it implied unsaved changes could linger across lanes, which the
+  // single-editor rule already prevents.
   const React = makeReact();
   const { component, scope } = mountCard(React);
   React.reset();
-  const tree = await React.flush(component, { scope });
+  const closed = await React.flush(component, { scope });
 
   const labels = [];
-  walk(tree, (node) => {
+  walk(closed, (node) => {
     if (node.type !== "button") return;
     const label = Array.isArray(node.children) ? node.children[0] : undefined;
     if (typeof label === "string") labels.push(label);
   });
+  assert.equal(labels.includes("保存"), false, "no global save button: " + labels.join(","));
+  assert.ok(labels.includes("新建 lane"), "the toolbar keeps create");
+  assert.ok(labels.includes("刷新模型"), "the toolbar keeps model refresh");
+  assert.ok(labels.includes("编辑"), "each lane offers 编辑");
 
-  // The toolbar above the editors adds and refreshes; the commit sits under them.
-  assert.ok(labels.includes("新建 lane"), "a create button must exist: " + labels.join(","));
-  assert.ok(labels.includes("保存"), "a save button must exist: " + labels.join(","));
-  assert.ok(labels.indexOf("新建 lane") < labels.indexOf("保存"), "create must precede save");
-
-  // Lanes are summarised, and the controls appear only after 编辑.
-  assert.ok(labels.includes("编辑"), "each lane must offer an 编辑 button");
-  assert.ok(labels.includes("删除"), "each lane must offer a 删除 button");
+  const opened = await openFirstEditor(React, component, { scope });
+  const openedLabels = [];
+  walk(opened, (node) => {
+    if (node.type !== "button") return;
+    const label = Array.isArray(node.children) ? node.children[0] : undefined;
+    if (typeof label === "string") openedLabels.push(label);
+  });
+  assert.ok(openedLabels.includes("完成"), "the editor commits with 完成: " + openedLabels.join(","));
+  assert.ok(openedLabels.includes("删除"), "the editor can delete: " + openedLabels.join(","));
 });
 test("the card explains all three modes", async () => {
   const React = makeReact();
@@ -601,8 +610,8 @@ test("saving prefers the host endpoint, which merges beside the authoritative va
   });
   React.reset();
   const tree = await openFirstEditor(React, component, { scope });
-  const saveButton = findAll(tree, (n) => n.type === "button" && n.children?.includes("保存"))[0];
-  await saveButton.props.onClick();
+  const doneButton = findAll(tree, (n) => n.type === "button" && n.children?.includes("完成"))[0];
+  await doneButton.props.onClick();
 
   assert.equal(posted.length, 1, "the endpoint must be used");
   assert.equal(posted[0].lanes[0].id, "pool");
@@ -629,8 +638,8 @@ test("the endpoint body carries no host-computed fields", async () => {
   result.apply({ get: () => ({ get: () => scope }), slots: { inject: (_n, fn) => fn(), register: (_s, c) => { component = c; return () => {}; } } });
   React.reset();
   const tree = await openFirstEditor(React, component, { scope });
-  const saveButton = findAll(tree, (n) => n.type === "button" && n.children?.includes("保存"))[0];
-  await saveButton.props.onClick();
+  const doneButton = findAll(tree, (n) => n.type === "button" && n.children?.includes("完成"))[0];
+  await doneButton.props.onClick();
   const lane = posted[0].lanes[0];
   assert.equal("ranked" in lane, false);
   assert.equal("wouldServe" in lane, false);
@@ -857,10 +866,39 @@ test("the display name is editable independently of the lane id", async () => {
 
   nameInput.props.onChange({ target: { value: "刘剑晓 专用通道" } });
   const after = await React.flush(component, { scope });
-  const saveButton = findAll(after, (n) => n.type === "button" && n.children?.includes("保存"))[0];
-  await saveButton.props.onClick();
+  const doneButton = findAll(after, (n) => n.type === "button" && n.children?.includes("完成"))[0];
+  await doneButton.props.onClick();
 
   assert.equal(scope.writes.length, 1);
   assert.equal(scope.writes[0].value[0].label, "刘剑晓 专用通道", "the typed name must be what gets written");
 });
 
+
+test("delete persists immediately, because it closes the editor", async () => {
+  // Without this, deleting a lane would look successful and then the row would
+  // reappear on the next read — the worst outcome for a destructive action.
+  const React = makeReact();
+  const posted = [];
+  const factory = loadCard(async (url, init) => {
+    const target = String(url);
+    if (target.endsWith("/save")) {
+      posted.push(JSON.parse(init.body));
+      return { ok: true, status: 200, json: async () => ({ ok: true, lanes: JSON.parse(init.body).lanes }) };
+    }
+    return { ok: true, json: async () => (target.includes("/accounts") ? ACCOUNTS : STATUS) };
+  });
+  const result = factory(() => React);
+  const scope = {
+    getSnapshot: () => ({ value: { lanes: [{ id: "pool", provider: "workbuddy-pool", label: "L", region: "cn", mode: "priority", order: ["aaa"], enabled: true }] } }),
+    set: async () => true,
+  };
+  let component;
+  result.apply({ get: () => ({ get: () => scope }), slots: { inject: (_n, fn) => fn(), register: (_s, c) => { component = c; return () => {}; } } });
+  React.reset();
+  const tree = await openFirstEditor(React, component, { scope });
+  const removeButton = findAll(tree, (n) => n.type === "button" && n.children?.includes("删除"))[0];
+  await removeButton.props.onClick();
+  await React.flush(component, { scope });
+  assert.equal(posted.length, 1, "delete must write through the host endpoint");
+  assert.deepEqual(posted[0].lanes, [], "the remaining list is empty");
+});
