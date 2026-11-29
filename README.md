@@ -134,6 +134,95 @@ model:    hy4flash-free
 
 选它就等于"这条任务永远用那条 lane 的账号"。**不需要给 automation 加任何字段。**
 
+## 开关：`adoptModelPicker`（默认关闭）
+
+装好本插件后，模型选择器里会出现**两组** WorkBuddy：
+
+```
+WorkBuddy · 池          ← 本插件的 lane
+WorkBuddy · 分摊        ← 本插件的 lane
+WorkBuddy               ← 原插件，仍在注册
+```
+
+`adoptModelPicker` 用来把原插件那组撤掉，让选择器只剩 lane。
+
+```yaml
+- id: dsh-connect-workbuddy-lanes
+  name: dsh-connect-workbuddy-lanes
+  config:
+    adoptModelPicker:
+      enabled: true        # 默认 false
+    lanes:
+      - id: pool
+        region: cn
+        mode: priority
+        order: [<account-id-1>, <account-id-2>]
+```
+
+| 值 | 行为 |
+|---|---|
+| 不写 / `enabled: false` | **默认。完全不碰原插件。** 两组并存，你自己选 |
+| `enabled: true` | 把本插件所服务区域的 `regions.<region>.enabled` 写成 `false`，原插件 `adapter.replace([])` 撤掉路由——选择器只剩 lane |
+
+### 它到底改了什么
+
+**只改一个字段**：`regions.<cn|global>.enabled`。原插件的注释说明了这个字段的语义（`lib/index.js:16412`）：
+
+> A disabled region holds ZERO routes while staying registered: DSH allows `replace([])` for exactly this case… which is what makes the on/off switch reversible without a restart.
+
+**不改**：vault、探测文件 `.workbuddy-pool.<region>.json`、账号选择、池配置、以及原插件的任何其他字段。
+
+**关掉 provider 不影响原插件的设置卡片**——扫码加账号、看积分、签到照常可用，因为账号扫描（`refreshRegionUsability`，`lib/index.js:16407`）只看本地账号数量，与 `enabled` 无关。
+
+### 为什么默认关
+
+这是修改**另一个插件**的配置。自动执行会有三个后果，每一个都像 bug：
+
+1. 你手写的 `enabled: true` 被程序覆盖，且 YAML 里看不出来是谁改的；
+2. 卸载本插件后原插件仍是关的——选择器里 WorkBuddy 全没了，而现场没有任何解释；
+3. 如果某条 lane 配错了（order 为空、账号 id 过期），你会**两边都没模型**，无路可退。
+
+所以：开关存在、可一键、但**装上时不自动跑**。
+
+### 失败时会怎样
+
+开关开着但写入失败（宿主未把 `regions` 标为 volatile、或另一处写入抢先改了 revision），日志给一条 warn，并附上**可直接粘贴的 YAML**：
+
+```
+workbuddy-lanes: adoptModelPicker could not withdraw the upstream provider for cn
+(write-refused: Config field "regions.cn.enabled" is not volatile).
+Add this to cordis.patch.yml and reload instead:
+
+- id: dsh-connect-workbuddy
+  config:
+    regions:
+      cn:
+        enabled: false
+```
+
+**lane 照常工作**，只是选择器里多一组。写不进去绝不拖垮启动。
+
+### 如何恢复
+
+三种方式，任选：
+
+1. 把 `adoptModelPicker.enabled` 改回 `false` 并重载——插件会把**它改之前的值**写回去；
+2. 卸载/停用本插件——disposer 同样会恢复；
+3. 手动在 `cordis.patch.yml` 里把原插件的 `regions.<region>.enabled` 设回 `true`。
+
+第 1、2 条依赖插件记住的 `previous` 值。它来自写入前的读取，不是常量——你原来的值本来是什么，就还回什么。
+
+### 一个前提
+
+`adoptModelPicker` 只在**有 lane 注册成功**时才执行。如果上游插件缺失、或所有 lane 都被禁用，它会明确跳过并 warn：
+
+```
+workbuddy-lanes: adoptModelPicker is on but no lane is registered;
+leaving the upstream providers untouched
+```
+
+否则你会失去原插件的模型，却什么都没换到。
+
 ## 卡片的只读接口
 
 ```

@@ -85,3 +85,29 @@ test("refreshSeconds below the floor is dropped", () => {
   assert.equal(normalizeSettings({ lanes: [], refreshSeconds: 5 }).refreshSeconds, undefined);
   assert.equal(normalizeSettings({ lanes: [], refreshSeconds: 60 }).refreshSeconds, 60);
 });
+
+test("adoptModelPicker defaults to absent (never touch the upstream plugin)", () => {
+  assert.equal(normalizeSettings({ lanes: [] }).adoptModelPicker, undefined);
+});
+
+test("adoptModelPicker is off unless explicitly true", () => {
+  // Two shapes both mean "do not touch the upstream plugin": the field is absent
+  // (undefined) and the field says anything other than enabled === true (false).
+  // What matters is that NEITHER can result in \`enabled: true\`.
+  for (const raw of [false, "true", 1, {}, { enabled: "yes" }, { enabled: 1 }, null]) {
+    const settings = normalizeSettings({ lanes: [], adoptModelPicker: raw });
+    assert.notEqual(settings.adoptModelPicker?.enabled, true, `raw=${JSON.stringify(raw)}`);
+  }
+});
+
+test("adoptModelPicker keeps only boolean remembered regions", () => {
+  const settings = normalizeSettings({
+    lanes: [],
+    adoptModelPicker: { enabled: true, remember: { cn: true, global: "x", mars: true } },
+  });
+  assert.deepEqual(settings.adoptModelPicker, { enabled: true, remember: { cn: true } });
+});
+
+test("a null adoptModelPicker is indistinguishable from absent", () => {
+  assert.equal(normalizeSettings({ lanes: [], adoptModelPicker: null }).adoptModelPicker, undefined);
+});

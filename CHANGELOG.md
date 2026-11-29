@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.2.0
+
+### 新增开关 `adoptModelPicker`（默认关闭）
+
+装上本插件后模型选择器里会有两组 WorkBuddy（lane 一组、原插件一组）。
+这个开关用来把原插件那组撤掉：
+
+| 值 | 行为 |
+|---|---|
+| 不写 / `enabled: false` | **默认。完全不碰原插件。** |
+| `enabled: true` | 把 `regions.<region>.enabled` 写成 false，原插件 `adapter.replace([])` 撤掉路由 |
+
+只改 `regions.<region>.enabled` 一个字段；vault、探测文件、账号选择、池配置一律不动。
+关掉 provider 不影响原插件的设置卡片（扫码、积分、签到照常）。
+
+**默认关的理由**：这是改另一个插件的配置。自动执行会让手写的 `enabled: true` 被
+静默覆盖；卸载后原插件仍是关的而现场无解释；lane 配错时两边都没模型、无路可退。
+
+**可恢复**：写入前记住 `previous` 值，开关改回 false 或插件被卸载时写回去。不是
+写常量 true。
+
+**失败不拖垮启动**：写入被拒（宿主未把 regions 标为 volatile、或 revision 冲突）时
+只 warn，并附可直接粘贴的 YAML；lane 照常工作。
+
+**前置条件**：只在有 lane 注册成功时执行。上游缺失或所有 lane 被禁用时跳过并 warn，
+避免「失去原插件模型却什么都没换到」。
+
+### 测试
+
+新增 13 项 `upstream-provider` 测试 + 4 项配置归一化测试，覆盖：绝不误认自己的
+namespace、只写一个路径、值相同时不重写、分区独立、恢复写回记住的值、只读服务与
+写入被拒都按名返回而不抛、粘贴片段用实际 namespace。
+
+全套 68 项。
+
 ## 0.1.0
 
 首个版本。把 WorkBuddy 的账号池拆成多条独立 lane。
