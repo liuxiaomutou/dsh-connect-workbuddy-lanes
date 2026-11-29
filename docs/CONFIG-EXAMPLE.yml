@@ -1,4 +1,4 @@
-# 直接粘进 /data/dsh/profiles/web/cordis.patch.yml 的数组里。
+# 直接粘进 profile 的 cordis.patch.yml 数组里（路径形如 $DSH_PROFILE_DIR/cordis.patch.yml）。
 #
 # 账号 id 用这条查询（只读、只接受回环请求）：
 #   curl -s 'http://127.0.0.1:3080/plugins/dsh-connect-workbuddy-lanes/accounts?region=cn' \

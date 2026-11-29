@@ -1,2 +1,7 @@
 node_modules/
 *.log
+
+# Local operations script. It carries this machine's private Git host and
+# credential-store layout, so it is not published. The canonical repository
+# address is the one in README.
+scripts/push.sh

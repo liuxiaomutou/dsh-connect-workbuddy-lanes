@@ -2,8 +2,7 @@
 
 把 WorkBuddy 的账号池拆成**多条独立路由（lane）**：每条 lane 是一个独立 provider，有自己的账号排序、自己的"当前账号"、自己的失败降级顺序。
 
-> 仓库：<https://git.jianxiao.net/liuxiaomu/dsh-connect-workbuddy-lanes>
-> 镜像：<https://github.com/liuxiaomutou/dsh-connect-workbuddy-lanes>（Gitea 自动同步，延迟数秒）
+> 仓库：<https://github.com/liuxiaomutou/dsh-connect-workbuddy-lanes>
 
 **它不是 dsh-connect-workbuddy 的替代品，是它的上层。** 凭据库、探测数据、上游传输、11128 救援阶梯、thinking 修复、上下文折叠、**以及排序规则本身**全部复用原插件，本插件只加"多套排序"这一件事。
 
@@ -66,25 +65,46 @@ rankPool(members, Date.now(), preferences.orderAccountIds)
 
 ## 安装
 
+本插件是 DSH bundle，装进一个 profile 后出现在插件列表，并在设置卡片里提供账号排序。
+
+### 方式一：直接从 GitHub 装（推荐）
+
 ```bash
-cd /data/dsh/profiles/web
-# 把本包放进 vendor（不要放临时目录，见下方"坑"）
-mkdir -p vendor
-cp -r /workspace/DSH/dsh-connect-workbuddy-lanes vendor/dsh-connect-workbuddy-lanes
+dsh plugin --profile web add github:liuxiaomutou/dsh-connect-workbuddy-lanes
 ```
 
-`package.json` 加依赖与 bundle：
+等价于在 profile 的 `package.json` 里加：
 
 ```json
-"dependencies": { "dsh-connect-workbuddy-lanes": "file:vendor/dsh-connect-workbuddy-lanes" },
+"dependencies": { "dsh-connect-workbuddy-lanes": "github:liuxiaomutou/dsh-connect-workbuddy-lanes" },
 "dsh": { "profile": { "bundles": [ "…", "dsh-connect-workbuddy", "dsh-connect-workbuddy-lanes" ] } }
 ```
 
+然后 `dsh plugin --profile web install`。
+
+### 方式二：本地目录（改代码时用）
+
 ```bash
+git clone https://github.com/liuxiaomutou/dsh-connect-workbuddy-lanes \
+  "$DSH_PROFILE_DIR/vendor/dsh-connect-workbuddy-lanes"
+
+# package.json 里改成相对路径
+# "dsh-connect-workbuddy-lanes": "file:vendor/dsh-connect-workbuddy-lanes"
 dsh plugin --profile web install
 ```
 
-装完**完全退出再启动 DSH**（宿主插件不做热重载）。
+> **为什么克隆到 profile 内的 vendor：**pnpm 对 `file:` 依赖是每次 install 重新读
+> 文件并重算 integrity。指向临时目录或下载目录时，文件一旦被清理，之后任何一次装/
+> 卸插件都会以 `ENOENT` 失败。放进 profile 自己里面，profile 就是完整的安装源。
+
+> **同版本替换不生效。**pnpm 按「路径 + 版本」判断，只更新 lockfile 的 integrity，
+> `node_modules` 里仍是旧内容（`--force` 也一样）。升级时要么提版本号，要么先删掉
+> `node_modules/dsh-connect-workbuddy-lanes` 再 install。
+
+### 装完
+
+**完全退出再启动 DSH**（宿主插件不做热重载），然后刷新浏览器页面。客户端卡片是
+浏览器侧代码，只 reload 宿主不够。
 
 ## 配置
 
