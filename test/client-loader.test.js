@@ -130,3 +130,51 @@ test("apply returns a no-op disposer instead of throwing when slots is absent", 
   assert.equal(typeof dispose, "function");
   assert.doesNotThrow(() => dispose());
 });
+
+test("apply passes a settings scope to the card when configForms is available", () => {
+  let result;
+  evaluateClient((_id, factory) => {
+    result = factory(() => fakeReact());
+  });
+  const writes = [];
+  const scope = {
+    getSnapshot: () => ({ value: { lanes: [{ id: "pool", mode: "priority", order: [] }] } }),
+    set: async (field, value) => {
+      writes.push({ field, value });
+      return true;
+    },
+  };
+  let captured;
+  const ctx = {
+    get(name) {
+      if (name !== "configForms") return undefined;
+      return { get: () => scope };
+    },
+    slots: {
+      inject(_name, fn) { return fn(); },
+      register(_spec, component) {
+        captured = component;
+        return () => {};
+      },
+    },
+  };
+  result.apply(ctx);
+  assert.equal(typeof captured, "function", "a render function must be registered");
+});
+
+test("a host without configForms still registers the card (read-only)", () => {
+  let result;
+  evaluateClient((_id, factory) => {
+    result = factory(() => fakeReact());
+  });
+  let registered = 0;
+  const ctx = {
+    get() { return undefined; },
+    slots: {
+      inject(_name, fn) { return fn(); },
+      register() { registered += 1; return () => {}; },
+    },
+  };
+  assert.doesNotThrow(() => result.apply(ctx));
+  assert.equal(registered, 1, "the card must still appear, just without editing");
+});

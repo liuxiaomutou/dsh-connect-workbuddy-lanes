@@ -1,5 +1,46 @@
 # Changelog
 
+## 0.4.0
+
+### 新增：卡片可编辑（每条 lane 的账号参与、顺序、mode、pinned）
+
+之前卡片是只读的，看不出「怎么改」。现在每个 lane 是一块编辑器：
+
+- **勾选**要参与这条 lane 的账号（没勾的不参与）
+- **↑ / ↓** 调整顺序
+- **下拉**切换 mode（priority / round-robin / manual）
+- manual 模式下再选一个 **pinned** 账号
+- 底部 **保存**，保存后自动重读，下方「实际排序」立刻反映新配置
+
+排序表仍然是**只读**的，因为它是宿主用原插件 `rankPool` 算出来的 —— 你能改的是
+「输入」（order / mode / pinned），看到的是「输出」。这样界面上显示的永远是真正会
+计费的顺序。
+
+### 写入范围
+
+只写本插件自己的 `lanes` 字段。vault、原插件设置、probe 文件一律不碰。保存时
+**只发本卡片拥有的字段**（id / provider / label / region / mode / order / pinned /
+enabled），不会把宿主算出的 `ranked` / `wouldServe` / `serving` 回写进配置。
+
+### 配置服务是探测而不是注入
+
+`configForms` 通过 `ctx.get()` 探测，不放进 `inject`。放进 `inject` 的话，任何不提供
+该服务的宿主都会让整个客户端模块加载失败，卡片直接消失；探测则让它降级成只读，
+并显示「当前宿主未提供配置服务，卡片为只读」。
+
+### 测试
+
+新增 `test/client-edit.test.js` 6 项，用带真实 hook 状态的 React 替身渲染卡片并模拟
+操作：
+
+- 勾选框数量与勾选态对应本地账号
+- 取消勾选后保存，写出的 order 里该账号确实消失
+- 改 mode 后保存，mode 变了而 order 保留
+- 写出的 payload 不含 `ranked` / `wouldServe` / `serving`
+- 保存成功后出现「✓ 已保存」并重读
+- 宿主拒绝写入（`set` 返回 false）时显示「保存失败：宿主拒绝写入」
+
+全套 99 项，真实上游环境 0 跳过 EXIT=0。
 ## 0.3.1
 
 ### 修复：客户端模块没有通过 `__ModuleLoader__.load` 注册
