@@ -902,3 +902,66 @@ test("delete persists immediately, because it closes the editor", async () => {
   assert.equal(posted.length, 1, "delete must write through the host endpoint");
   assert.deepEqual(posted[0].lanes, [], "the remaining list is empty");
 });
+
+test("a 404 during reload is retried, not reported as 'plugin missing'", async () => {
+  // Saving writes the profile, which makes the host tear down and re-mount this
+  // plugin. Its routes belong to the fiber, so for that window they genuinely do
+  // not exist. The card calls reload() immediately after a successful save, right
+  // into that window — so a 404 there means "reloading", not "not installed".
+  const React = makeReact();
+  let statusCalls = 0;
+  const factory = loadCard(async (url) => {
+    const target = String(url);
+    if (target.endsWith("/save")) {
+      return { ok: true, status: 200, json: async () => ({ ok: true, lanes: [] }) };
+    }
+    if (target.includes("/status")) {
+      statusCalls += 1;
+      // First two reads hit the reload window.
+      if (statusCalls <= 2) return { ok: false, status: 404, json: async () => ({}) };
+    }
+    if (target.includes("/accounts")) return { ok: true, json: async () => ACCOUNTS };
+    return { ok: true, json: async () => STATUS };
+  });
+  const result = factory(() => React);
+  const scope = {
+    getSnapshot: () => ({ value: { lanes: [{ id: "pool", provider: "workbuddy-pool", region: "cn", mode: "priority", order: ["aaa"], enabled: true }] } }),
+    set: async () => true,
+  };
+  let component;
+  result.apply({ get: () => ({ get: () => scope }), slots: { inject: (_n, fn) => fn(), register: (_s, c) => { component = c; return () => {}; } } });
+
+  React.reset();
+  let tree;
+  // Wait past the retry delay (the card retries on a timer).
+  for (let i = 0; i < 40; i += 1) {
+    tree = await React.flush(component, { scope });
+    if (!renderedText(tree).includes("读取中")) break;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  const text = renderedText(tree);
+  assert.equal(text.includes("HTTP 404"), false, "a reload must not surface as a 404 error");
+  assert.match(text, /WorkBuddy 账号通道/, "the card must finish loading");
+  assert.ok(statusCalls > 2, "the read must have been retried");
+});
+
+test("a 500 is NOT retried — waiting cannot fix a real failure", async () => {
+  const React = makeReact();
+  let statusCalls = 0;
+  const factory = loadCard(async (url) => {
+    const target = String(url);
+    if (target.includes("/status")) {
+      statusCalls += 1;
+      return { ok: false, status: 500, json: async () => ({}) };
+    }
+    return { ok: true, json: async () => ACCOUNTS };
+  });
+  const result = factory(() => React);
+  const scope = { getSnapshot: () => ({ value: { lanes: [] } }), set: async () => true };
+  let component;
+  result.apply({ get: () => ({ get: () => scope }), slots: { inject: (_n, fn) => fn(), register: (_s, c) => { component = c; return () => {}; } } });
+  React.reset();
+  const tree = await React.flush(component, { scope });
+  assert.match(renderedText(tree), /HTTP 500/, "a 500 must be shown, not retried away");
+  assert.equal(statusCalls, 1, "exactly one attempt");
+});
