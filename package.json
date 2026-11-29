@@ -1,6 +1,6 @@
 {
   "name": "dsh-connect-workbuddy-lanes",
-  "version": "0.2.3",
+  "version": "0.3.0",
   "displayName": "DSH Connect WorkBuddy Lanes",
   "description": "把 WorkBuddy 的账号池拆成多条独立路由（lane）：每个 lane 是一个独立 provider，有自己的账号排序、当前账号与失败降级顺序。复用 dsh-connect-workbuddy 的凭据库、探测数据与 rankPool 排序，不重复实现。",
   "keywords": [
@@ -29,11 +29,20 @@
   "exports": {
     ".": "./lib/index.js",
     "./cordis.patch.yml": "./cordis.patch.yml",
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./client": "./lib/client/index.js"
   },
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-slots",
+        "@deepseek-ai/dsh-client-ui-locale"
+      ],
+      "platform": "web"
     }
   },
   "peerDependencies": {

@@ -42,11 +42,22 @@ test("accounts defaults to the cn region", async () => {
   assert.equal(JSON.parse(res.state.body).region, "cn");
 });
 
-test("a non-loopback host is refused", async () => {
+test("a cross-origin read is refused", async () => {
+  // The browser says it is on evil.com while addressing our host: not our page.
   const handle = createRoutes(deps);
   const res = fakeRes();
-  await handle(fakeReq(STATUS_PATH, { host: "evil.com", origin: "http://evil.com" }), res);
+  await handle(fakeReq(STATUS_PATH, { host: "192.168.1.5:3080", origin: "http://evil.com" }), res);
   assert.equal(res.state.status, 403);
+});
+
+test("a LAN deployment is served, not refused", async () => {
+  // The host web server may be bound to a LAN address or sit behind a proxy. A
+  // strict loopback check would 403 every card fetch there; the upstream plugin
+  // documents this failure (issue #261) and it is why the rule is not "loopback".
+  const handle = createRoutes(deps);
+  const res = fakeRes();
+  await handle(fakeReq(STATUS_PATH, { host: "192.168.1.5:3080", origin: "http://192.168.1.5:3080" }), res);
+  assert.equal(res.state.status, 200);
 });
 
 test("a foreign origin is refused even on a loopback host", async () => {
@@ -90,9 +101,20 @@ test("isLoopbackRequest accepts every loopback spelling", () => {
   assert.equal(isLoopbackRequest(fakeReq("x", { origin: undefined })), true);
 });
 
-test("isLoopbackRequest refuses a LAN address and a malformed origin", () => {
-  assert.equal(isLoopbackRequest(fakeReq("x", { host: "192.168.1.5:3080", origin: "http://192.168.1.5:3080" })), false);
+test("isLoopbackRequest refuses a foreign origin, a wildcard host and junk", () => {
+  assert.equal(isLoopbackRequest(fakeReq("x", { host: "192.168.1.5:3080", origin: "http://evil.com" })), false);
   assert.equal(isLoopbackRequest(fakeReq("x", { origin: "not-a-url" })), false);
+  assert.equal(isLoopbackRequest(fakeReq("x", { host: "0.0.0.0:3080", origin: undefined })), false);
+  assert.equal(isLoopbackRequest(fakeReq("x", { host: "", origin: undefined })), false);
+});
+
+test("isLoopbackRequest accepts a same-origin LAN deployment", () => {
+  assert.equal(isLoopbackRequest(fakeReq("x", { host: "192.168.1.5:3080", origin: "http://192.168.1.5:3080" })), true);
+  assert.equal(isLoopbackRequest(fakeReq("x", { host: "nas.local:3080", origin: "http://nas.local:3080" })), true);
+});
+
+test("isLoopbackRequest tolerates a proxy rewriting localhost to 127.0.0.1", () => {
+  assert.equal(isLoopbackRequest(fakeReq("x", { host: "127.0.0.1:3080", origin: "http://localhost:3080" })), true);
 });
 
 test("hostNameOf keeps an IPv6 literal whole", () => {
