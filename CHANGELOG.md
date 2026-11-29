@@ -1,5 +1,51 @@
 # Changelog
 
+## 0.16.3
+
+### 修复：积分面板显示「0 个账号」，读不到余额
+
+两个错误，第二个是根因。
+
+**1. 字段形状读错。** `/status` 的排行行里 `credits` 是**数字**（`credits: 1856.02`），
+而 `/accounts` 是**对象**（`credits: { total }`）。读数组件只找 `.total`，于是真实响应里
+余额永远是 `undefined`，芯片渲染成「lane 名 · 0 个账号」——看起来像面板坏了，实际是一个
+字段名。
+
+**2. 多了一个数据源。** 之前还去读原插件的 `account-credits`，它返回第三种形状
+（`{ id, accountName, selected, credits: <数字> }`）且每个账号一次上游读。两个形状要 reconcile，
+而 reconcile 正是余额变 `undefined` 的地方。
+
+现在只读 `/status`：`ranked[]` 已带 `accountId` / `accountName` / `credits` / `probe` /
+`excludedBy`，`wouldServe` 指明当前计费账号。一个源，一种形状。
+
+### 为什么原插件的面板不能直接复用
+
+查证结果：它的客户端模块只 `exports.apply`，`ComposerCreditsGate` 是闭包（依赖内部的 `t`、
+`settingsScope`、`useProjection`、`composerCreditsRegionOf`、`selectedProviderOf`），而且
+
+```js
+const WORKBUDDY_COMPOSER_PROVIDERS = { "workbuddy": "cn", "workbuddy-global": "global" };
+```
+
+**只认这两个 provider 名**。lane provider（`workbuddy-lane-1`…）不在映射里，`owned` 为
+`undefined`，组件按构造就 `return null`。抄不到闭包，也不可能让它的映射认识我的 provider。
+
+所以：**数据复用原插件（同一个 vault、同一份探测），界面自己画。**
+
+### 顺带
+
+- 展开后逐个列出账号：状态灯（可用绿/不可用红）、名字、当前账号标「（当前）」、余额。
+- 折叠时是「● lane 名 · 当前账号余额」，最小可读。
+
+### 测试
+
+新增 `credit-readout` 3 项，第一条断言的就是**真实数字** `1,856`：
+
+- 数字形状的 `credits` 必须显示成余额，且不能出现「0 个账号」
+- 对象形状也能读
+- fetch 未完成时仍渲染 lane 名
+
+全套 187 项。
 ## 0.16.2
 
 ### 修复：开关勾了没反应
