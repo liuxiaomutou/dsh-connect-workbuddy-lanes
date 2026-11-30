@@ -152,3 +152,38 @@ test("a saved explicit selection still wins over the default rule", async () => 
   const ids = models.filter((model) => (model.inputModalities ?? []).includes("image")).map((model) => model.id);
   assert.deepEqual(ids, ["glm-5.3"], "only the saved selection may claim image support");
 });
+
+test("resolveAttachments actually returns the host's service object", async () => {
+  // THE BUG. `buildLane` had no `ctx` in scope, so `ctx.get("attachments")` threw
+  // "ctx is not defined" — inside a `try` that returned undefined. pi-ai then refused
+  // every image with "requires the durable attachment service", which reads like the
+  // HOST lacks the service. It did not: the plugin could not see its own context.
+  //
+  // The same class of bug already bit `upstreamImageModelIds`. This asserts the
+  // resolved VALUE, not that a function exists — a function that always returns
+  // undefined passes the weaker check.
+  const settings = { describe: () => [{ ns: "dsh-connect-workbuddy", value: { regions: { cn: {} } } }], async mutate() {} };
+  const attachments = { readImageRequest: async () => ({ ok: true }) };
+  let captured;
+  const ctx = {
+    logger: { info() {}, warn() {}, error() {} },
+    llm: {
+      registerAdapter(providers, adapter) { captured = adapter; return () => {}; },
+      registerConfigurableProviders: () => () => {},
+    },
+    settings,
+    attachments,
+    webServer: { register: () => () => {} },
+    get: (key) => (key === "settings" ? settings : key === "attachments" ? attachments : undefined),
+    effect: () => () => {},
+  };
+  const api = await mount(ctx, { lanes: [{ id: "pool", region: "cn", mode: "priority", order: [] }] });
+  await new Promise((resolve) => setTimeout(resolve, 1200));
+  await api.dispose();
+
+  const resolver = captured?.config?.resolveAttachments ?? captured?.resolveAttachments;
+  assert.equal(typeof resolver, "function", "the adapter must expose a resolver");
+  const resolved = resolver();
+  assert.notEqual(resolved, undefined, "the resolver must return the host's attachment service");
+  assert.equal(typeof resolved.readImageRequest, "function", "and it must be the usable one");
+});

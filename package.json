@@ -1,6 +1,6 @@
 {
   "name": "dsh-connect-workbuddy-lanes",
-  "version": "0.19.0",
+  "version": "0.20.0",
   "displayName": "DSH Connect WorkBuddy Lanes",
   "description": "把 WorkBuddy 的账号池拆成多条独立路由（lane）：每个 lane 是一个独立 provider，有自己的账号排序、当前账号与失败降级顺序。复用 dsh-connect-workbuddy 的凭据库、探测数据与 rankPool 排序，不重复实现。",
   "keywords": [

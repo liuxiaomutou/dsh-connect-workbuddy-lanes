@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.20.0
+
+### 修复：图片仍然失败——`ctx` 又不在作用域里
+
+报错是 `pi-ai image input requires the durable attachment service`，读起来像宿主没有这个服务。
+实际不是：**`resolveAttachments` 里的 `ctx` 未定义**，`ctx.get("attachments")` 抛错，被 `try`
+吞掉返回 `undefined`。
+
+这是**同一个错误第二次出现**：`upstreamImageModelIds` 之前也因为 `ctx` 不在作用域而静默失效。
+两次都是「模块级函数里引用了只有 mount 才有的变量」。
+
+现在 `ctx` 作为参数传进 `buildLane`。实测：
+
+```
+resolveAttachments 返回: 服务对象 ✅
+图片模型数: 6
+```
+
+并且 `resolveAttachments` 拿不到服务时会**记一条 warn 说明是哪一种**——服务不存在 / 存在但
+没有 `readImageRequest` / 查找本身抛错，三者的修法完全不同，沉默只会让下一个人重新查一遍。
+
+### 修复：浮层依然半透明
+
+之前把不透明背景写进了样式表（`.wbl-panel{...background:#ffffff !important}`），实机上仍透明。
+样式表只注入一次，先前的注入会短路后续更新，宿主规则也可能参与竞争。
+
+现在背景**直接写在内联 style 上**：内联样式不会被 class 覆盖，也不依赖 style 标签是否注入成功。
+`color` 一起加上——白底配继承来的浅色文字比半透明更糟。
+
+### 测试
+
+新增 1 项，断言的是 `resolveAttachments()` 的**返回值**而不是「函数存在」——一个永远返回
+`undefined` 的函数也能通过弱检查。全套 207 项。
 ## 0.19.0
 
 ### 修复：lane 里没有任何图片模型，而原插件卡片上大部分都勾着「图片」
