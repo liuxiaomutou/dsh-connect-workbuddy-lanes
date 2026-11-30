@@ -13,7 +13,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -211,6 +211,228 @@ test("a failed cold attempt is not retried on every poll", async () => {
   await measure({ peek: true, cold: true });
   assert.equal(attempts, afterFirst, "a failed round is not retried inside the window");
   assert.equal(measure.status().ready, false, "and an empty round is never cached as an answer");
+});
+
+test("a failed request is REMEMBERED, so the next one bills another account", async () => {
+  /**
+   * THE LIVE REPORT THIS PINS: 「理论上账号切换了，为什么每次提醒都是同一个账号被切换」.
+   *
+   * The shim calls `onAccountFailure` after a failed attempt. This bundle passed no
+   * such option, so nothing ever wrote "this account is rate-limited" — the ranking
+   * had no reason to demote it, picked it first again, failed again, and printed the
+   * same name again. The answer really did come from a second account; the NOTICE
+   * named the same victim because the verdict was never persisted.
+   */
+  const { createLaneRuntime, createMeasurement, probeOfFailure, recordProbe } = await import("../lib/lane.js");
+  const home = await mkdtemp(join(tmpdir(), "wb-lane-record-"));
+  const previous = process.env.DSH_HOME;
+  process.env.DSH_HOME = home;
+  try {
+    const accounts = [{ id: "aaa", accountName: "刘小木头" }, { id: "bbb", accountName: "刘剑晓" }];
+    const runtime = {
+      store: { accounts: async () => accounts, credentialFor: async (id) => ({ id }) },
+      client: { fetchCredits: async () => ({ total: 1 }) },
+      catalog: { current: () => [] },
+    };
+    const measure = createMeasurement({ ...runtime, region: "cn", logger: { warn() {} } });
+    const api = {
+      /**
+       * THE UPSTREAM'S CLASSIFIER, STOOD IN FOR. The lane no longer owns a
+       * failure→outcome table (that was the point of the refactor), so the test has
+       * to supply the same two functions a real host exports. They are kept honest by
+       * the separate "delegates to the upstream" test below, which checks the real
+       * exported symbols rather than this stub.
+       */
+      outcomeOfFailure: (status) => status === 429 ? "rate-limited" : status === 0 ? "unavailable" : "failed",
+      cooldownOf: ({ nowMs }) => ({ retryAtMs: nowMs + 60000 }),
+      workBuddyWebStatus: async () => ({
+        pool: {
+          accounts: [
+            { accountId: "aaa", accountName: "刘小木头" },
+            { accountId: "bbb", accountName: "刘剑晓" },
+          ],
+        },
+      }),
+    };
+    const lane = createLaneRuntime({
+      api,
+      spec: { id: "x", provider: "workbuddy-x", label: "x", region: "cn", mode: "priority", order: ["aaa", "bbb"] },
+      runtime: { ...runtime, measure },
+    });
+
+    await lane.recordFailure("aaa", { status: 429, kind: "soft_rate", message: "rate limited" });
+
+    // The file now carries the verdict…
+    const stored = JSON.parse(await readFile(join(home, ".workbuddy-pool.cn.json"), "utf8"));
+    assert.equal(stored.version, 1);
+    assert.equal(stored.probes.aaa.outcome, "rate-limited", "the failure must reach the shared store");
+    assert.equal(typeof stored.probes.aaa.retryAtMs, "number", "and carry its cooldown");
+    assert.equal(stored.probes.aaa.accountName, "刘小木头", "with the name, so the store stays readable");
+
+    // …and the in-memory snapshot agrees, so /status cannot un-learn it on the next poll.
+    // The snapshot exists because a verdict is knowledge, but it has NOT measured
+    // any balance — the panel must still say so rather than claim fresh numbers.
+    const status = measure.status();
+    assert.equal(status.ready, true, "the verdict is knowledge, so the snapshot exists");
+    assert.equal(status.measuredAtMs, undefined, "but no balance round was ever taken");
+    assert.equal(status.withCredits, 0);
+    const doc = await lane.describe();
+    const rankedAaa = doc.ranked.find((row) => row.accountId === "aaa");
+    assert.equal(rankedAaa.probe.outcome, "rate-limited", "the next /status must show the verdict");
+  } finally {
+    if (previous === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = previous;
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("the probe written for a failure survives a concurrent write from the upstream", async () => {
+  /**
+   * Both writers share one file. A write that REPLACED the document would erase
+   * every other account the upstream had just measured — so the contract is MERGE,
+   * and this pins it by writing two different accounts in sequence.
+   */
+  const { recordProbe } = await import("../lib/lane.js");
+  const home = await mkdtemp(join(tmpdir(), "wb-lane-merge-"));
+  const previous = process.env.DSH_HOME;
+  process.env.DSH_HOME = home;
+  try {
+    await recordProbe("cn", "aaa", { outcome: "rate-limited", atMs: 1, retryAtMs: 2 });
+    await recordProbe("cn", "bbb", { outcome: "ok", atMs: 3 });
+    const stored = JSON.parse(await readFile(join(home, ".workbuddy-pool.cn.json"), "utf8"));
+    assert.equal(stored.probes.aaa.outcome, "rate-limited", "the first verdict must survive");
+    assert.equal(stored.probes.bbb.outcome, "ok", "and the second must be added");
+  } finally {
+    if (previous === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = previous;
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("a failure kind that is not about the account is not recorded", async () => {
+  /**
+   * A malformed REQUEST (client 4xx) or a gateway content scan (channel_reject)
+   * says nothing about the account. Recording it would sideline a healthy account.
+   */
+  const { probeOfFailure } = await import("../lib/lane.js");
+  const api = {
+    outcomeOfFailure: (status) => (status === 429 ? "rate-limited" : "failed"),
+    cooldownOf: ({ nowMs }) => ({ retryAtMs: nowMs + 60000 }),
+  };
+  assert.equal(probeOfFailure({ status: 400, kind: "client", message: "bad body" }, 1, api), undefined);
+  assert.equal(probeOfFailure({ status: 400, kind: "channel_reject", message: "scan" }, 1, api), undefined);
+  assert.equal(probeOfFailure({ status: 429, kind: "soft_rate", message: "slow down" }, 1, api).outcome, "rate-limited");
+});
+
+test("the failure verdict is the UPSTREAM's classification, not a local copy", async () => {
+  /**
+   * THE REFACTOR THIS PINS. This file used to carry its own failure→outcome table
+   * and its own ISO-instant regex, written on the assumption that the upstream kept
+   * those private. It does not: `outcomeOfFailure` and `cooldownOf` are both
+   * exported (asserted below against the real package). A second copy of a rule the
+   * upstream owns drifts silently, so the lane now delegates.
+   *
+   * The test drives the delegation through a sentinel: if the lane ever stops
+   * calling the upstream's function, the sentinel outcome disappears.
+   */
+  const { probeOfFailure } = await import("../lib/lane.js");
+  const sentinel = {
+    outcomeOfFailure: () => "SENTINEL-OUTCOME",
+    cooldownOf: ({ nowMs }) => ({ retryAtMs: nowMs + 1234 }),
+  };
+  const probe = probeOfFailure({ status: 429, kind: "soft_rate", message: "x" }, 1000, sentinel);
+  assert.equal(probe.outcome, "SENTINEL-OUTCOME", "the upstream classifier decides the outcome");
+  assert.equal(probe.retryAtMs, 2234, "and the upstream clock decides the cooldown");
+
+  // No upstream loaded: no verdict is invented.
+  assert.equal(probeOfFailure({ status: 429, kind: "soft_rate", message: "x" }, 1000, undefined), undefined);
+});
+
+test("the two upstream helpers this lane depends on are actually exported", async () => {
+  /**
+   * A SOURCE-LEVEL CHECK, because the package cannot be imported here without its
+   * peer dependencies. If a future upstream release makes these private, the lane's
+   * failure recording would go quiet — this test fails first.
+   */
+  const { readFileSync, existsSync } = await import("node:fs");
+  const candidates = [
+    "/data/dsh/profiles/web/node_modules/dsh-connect-workbuddy/lib/index.js",
+    new URL("../../../node_modules/dsh-connect-workbuddy/lib/index.js", import.meta.url).pathname,
+  ];
+  const path = candidates.find((candidate) => existsSync(candidate));
+  if (path === undefined) {
+    // A machine without the upstream installed cannot answer this; the pure tests
+    // above still cover the delegation contract.
+    return;
+  }
+  const source = readFileSync(path, "utf8");
+  const exportLine = source.split("\n").filter((line) => line.startsWith("export {")).pop() ?? "";
+  for (const name of ["outcomeOfFailure", "cooldownOf"]) {
+    assert.ok(exportLine.includes(name), name + " must stay exported by dsh-connect-workbuddy");
+  }
+});
+
+test("the REQUEST path honours a verdict the upstream plugin wrote", async () => {
+  /**
+   * THE OTHER HALF OF THE REPORT. Even after a lane learned to record its own
+   * failures, it only ever READ verdicts through `memberCache` — which is filled by
+   * `describe()` (the settings card and the chip poll), never by the request path.
+   * On a session where no panel was opened, `prepareAccount()` therefore ranked with
+   * no verdicts at all and billed the rate-limited account again.
+   *
+   * And the upstream is a SECOND WRITER of the same file: its own requests record
+   * failures there. A lane that only trusted memory would not hear those, so "原插件
+   * 已经知道这个号被限流" would not stop the lane from charging it.
+   *
+   * This test writes the file the way the upstream does, never touches the cache,
+   * and asserts that the ranking handed to `rankPool` carries the verdict.
+   */
+  const { createLaneRuntime } = await import("../lib/lane.js");
+  const home = await mkdtemp(join(tmpdir(), "wb-lane-read-"));
+  const previous = process.env.DSH_HOME;
+  process.env.DSH_HOME = home;
+  try {
+    // What the UPSTREAM wrote after its own request failed on aaa.
+    await writeFile(join(home, ".workbuddy-pool.cn.json"), JSON.stringify({
+      version: 1,
+      probes: { aaa: { outcome: "rate-limited", atMs: Date.now(), retryAtMs: Date.now() + 3600000 } },
+    }));
+
+    let seen = [];
+    const api = {
+      workBuddyWebStatus: async (deps) => {
+        // Capture the members the lane actually ranked with.
+        seen = await deps.pool.localMembers();
+        return { pool: { accounts: [] } };
+      },
+    };
+    const runtime = {
+      store: {
+        accounts: async () => [{ id: "aaa", accountName: "刘小木头" }, { id: "bbb", accountName: "刘剑晓" }],
+        credentialFor: async (id) => ({ id }),
+      },
+      client: { fetchCredits: async () => ({ total: 1 }) },
+      catalog: { current: () => [] },
+    };
+    const lane = createLaneRuntime({
+      api,
+      spec: { id: "x", provider: "workbuddy-x", label: "x", region: "cn", mode: "priority", order: ["aaa", "bbb"] },
+      runtime,
+    });
+
+    await lane.prepareAccount();
+    // `localMembers` answers in the UPSTREAM's shape: { account: { id }, probe }.
+    const aaa = seen.find((row) => row.account?.id === "aaa");
+    assert.ok(aaa !== undefined, "the ranking must include the account: " + JSON.stringify(seen));
+    assert.equal(aaa.probe?.outcome, "rate-limited", "the request path must rank with the upstream verdict: " + JSON.stringify(seen));
+    assert.equal(aaa.probe.retryAtMs > Date.now(), true, "including its cooldown");
+    const bbb = seen.find((row) => row.account?.id === "bbb");
+    assert.equal(bbb.probe, undefined, "an account with no verdict stays clean");
+  } finally {
+    if (previous === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = previous;
+    await rm(home, { recursive: true, force: true });
+  }
 });
 
 test("the region services expose ONE shared measure to every lane and route", async () => {

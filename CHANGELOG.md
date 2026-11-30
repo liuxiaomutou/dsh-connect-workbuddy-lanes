@@ -1,5 +1,51 @@
 # Changelog
 
+## 0.22.0
+
+### 修复：每次提示都是同一个账号被切换——lane 从不记录失败
+
+现象：回复里反复出现「[dsh-connect-workbuddy] 「刘小木头」被限流，已改用池中另一个账号回答」，
+明明每次答案确实来自别的账号，但被点名的永远是同一个。
+
+**根因：lane 的 shim 没有 `onAccountFailure`。**
+
+原插件把失败写进 `.workbuddy-pool.<region>.json` 的代码是挂在自己那个 shim 实例上的：
+
+```js
+// 原插件的 shim 实例
+onAccountFailure: (accountId, failure) => recordAccountFailure(region, accountId, failure)
+```
+
+`createWorkBuddyShim` 逐实例读 `options.*`，没有模块级共享状态。lane 自己 create 了一个 shim，
+却从来没传这个字段——所以 `options.onAccountFailure` 是 `undefined`，回调永不触发，
+**「这个号被限流了」从来没被写下来**。排名因此没有理由降级它，下一个请求又选它、又失败、又报同一个名字。
+
+**第二个缺口：请求路径不读探测文件。**
+
+即使写进去了，`rank()` 也只从 `memberCache` 取判定，而 `memberCache` 只有 `describe()`（设置页、
+胶囊轮询）才会填。没人开面板的会话里，`prepareAccount()` 拿着一份没有任何判定的排名去选号。
+现在 `laneMembers()` 每次排名都读一次探测文件：内存里刚观察到的判定优先，文件覆盖本进程没见过的。
+也正因为如此，**原插件写下的判定现在会被 lane 读到**——它是同一个文件的第二个写入者。
+
+### 纠正：删掉手抄的上游规则
+
+上一版在 lane 里手写了一套失败→outcome 映射表和 ISO 时间正则，注释还写着「未导出」。核对后发现
+`outcomeOfFailure`、`cooldownOf`、`parseRetryAfter`、`classifyUpstreamError` **四个都是公开导出的**
+（上游 124 个导出符号里）。已改为调用上游函数，并在 `OPTIONAL` 依赖里正式声明；
+测试用哨兵值锁住「必须走上游分类器」，另一个测试直接读上游源码确认这两个符号仍在导出表里。
+
+`TRANSPORT_COOLDOWN_MS`（60 秒）是唯一保留在本地的常量：上游的 `recordAccountFailure` 对
+status 0 也是本地窗口，不走 `cooldownOf`，且该常量未导出。
+
+### 测试
+
+新增 7 项：失败必须真的落盘并带冷却时间、并发写入必须合并而不是覆盖、请求路径必须读到
+原插件写的判定（去掉文件读取这条会红）、失败判定必须来自上游分类器、shim 必须拿到失败回调
+（摘掉接线这条会红）、不归因于账号的失败（client 4xx / channel_reject）不得记录、
+以及 `diagnostics` 必须穿过私有 forwarder 拿到真实快照时间。
+
+全套 217 项通过（其余 14 项因本机未安装 `@earendil-works/pi-ai` 等 peer 依赖无法运行，
+与本次改动无关；改动前后失败集合逐条一致）。
 ## 0.21.3
 
 ### 修复：积分和账号状态时有时无——「不测量」被写成了「永不测量」

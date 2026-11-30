@@ -37,6 +37,26 @@ test("every function-shaped shim option the lane passes is actually callable", a
   assert.equal(doc.ok, true, "the lane must mount and answer");
 });
 
+test("the shim is given an onAccountFailure sink, or failures are never remembered", async () => {
+  /**
+   * THE WIRING THAT WAS MISSING. The upstream shim only reports a failed attempt if
+   * `options.onAccountFailure` is a function; this bundle passed nothing, so the
+   * callback never fired and no verdict was ever persisted. The ranking then had no
+   * reason to demote the account, picked it again, failed again, and printed the same
+   * name every turn — 「每次提醒都是同一个账号被切换」.
+   *
+   * A source-level check, for the same reason the session-id one is: this is a
+   * plain property on an options object, so nothing type-checks it at the boundary.
+   */
+  const { readFileSync } = await import("node:fs");
+  const source = readFileSync(new URL("../lib/index.js", import.meta.url), "utf8");
+  // Match the WHOLE line: the callback's parameter list contains a comma, so a
+  // `[^,]+` capture stops at the first argument and never sees the body.
+  const matches = [...source.matchAll(/onAccountFailure:\s*(.+)$/gm)].map((m) => m[1].trim());
+  assert.equal(matches.length, 1, "the shim must be handed exactly one failure sink");
+  assert.match(matches[0], /runtime\.recordFailure\(/, "and it must reach the lane runtime, found: " + matches[0]);
+});
+
 test("a lane's requests cannot fail on the session-id route", async () => {
   // Source-level guard: the value must be a function expression or an arrow, never a
   // bare boolean. This catches the regression at the point it is written rather than
