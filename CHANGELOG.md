@@ -1,5 +1,50 @@
 # Changelog
 
+## 0.18.0
+
+### 修复：红点与设置页「可用」矛盾
+
+面板里判断账号状态用的是 `probe.outcome` —— 那是**上次探测的历史结果**。冷却期已过的账号，
+`rankPool` 已经把它算作可用（`excludedBy` 为空），但历史结果还是 `unavailable`，于是面板画了
+红点，设置页同一行写着「可用」。
+
+**同一件事，两处答案。** 现在面板只认 `excludedBy`：它是 rankPool 实际用过的判定。
+`probe` 缺失时画灰点（「没有证据」不等于「验证可用」），而不是红点或绿点。
+
+### 修复：浮层依然半透明
+
+背景是 `var(--dsw-specific-menu, Canvas)`。在实机上这个变量解析成了半透明值，而 `Canvas` 是
+系统颜色关键字、部分主题下本身就是透明的 —— 面板压在聊天文字上，两边都读不清。
+
+改成显式 `#fff` + 实色文字 + 更实的边框与阴影。设置浮层没有理由透明，主题变量只保留在边框和
+阴影上（那里取不到也只是少一层装饰）。
+
+### 图片：这不是本插件的 bug，但插件之前没说真话
+
+报错是 `pi-ai image input requires the durable attachment service`。查证结果：
+
+- 上游自己的适配器要求 `svc !== undefined && typeof svc.readImageRequest === "function"`
+- 而 **这个宿主里 `readImageRequest` 一次都没出现过** —— `attachments` 服务不存在
+- 也就是说，**原插件在这个宿主上同样发不了图片**
+
+插件之前的问题在于：它仍然把模型标成支持图片，于是用户选好图片模型、附上文件之后才收到
+`UNSUPPORTED_CONTENT`。现在：
+
+- `resolveAttachments` 按上游同一条件校验（服务存在且 `readImageRequest` 是函数），并且**实时
+  读取**（服务可能在插件挂载之后才注册）
+- **没有可用服务时，目录里所有模型都标为纯文本** —— 让选择器说真话，而不是等到发送时失败
+
+实测两种态势：
+
+```
+有 attachments 服务 → 图片模型: glm-5.3
+无 attachments 服务 → 图片模型: （无，诚实降级）
+```
+
+### 测试
+
+新增「无可用的 attachments 服务时所有模型都是纯文本」；`image-capability` 的 fixture 补上
+`readImageRequest`。全套 205 项。
 ## 0.17.0
 
 ### 修复：图片仍报「模型不支持」——根因是 `ctx is not defined`
