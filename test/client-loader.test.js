@@ -70,6 +70,7 @@ test("the factory returns the plugin table the host expects", () => {
   evaluateClient((_id, factory) => {
     result = factory((specifier) => {
       if (specifier === "react") return fakeReact();
+      if (specifier === "react-dom") return { createPortal: (node) => node };
       throw new Error(`unexpected require: ${specifier}`);
     });
   });
@@ -90,9 +91,14 @@ test("the module requests only modules the host provides", () => {
       throw new Error(`unexpected require: ${specifier}`);
     });
   });
-  // Anything beyond React would be a dependency the host may not have, and a
-  // missing require at load time means no card at all.
-  assert.deepEqual([...new Set(requested)], ["react"]);
+  // Anything beyond React and react-dom would be a dependency the host may not
+  // have, and a missing require at load time means no card at all.
+  //
+  // react-dom is on the list because the credit panel portals to document.body.
+  // It is the same specifier the upstream plugin requires, so it is present on
+  // every host this bundle runs on — and the require is guarded anyway, so a host
+  // without it degrades to an in-place panel instead of failing to load.
+  assert.deepEqual([...new Set(requested)], ["react", "react-dom"]);
 });
 
 test("apply registers a settings.section and survives a failing slots service", () => {
