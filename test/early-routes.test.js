@@ -48,7 +48,7 @@ test("all four routes are registered before any lane is built", async () => {
   // Deliberately not awaited: this is the window a user can open the panel in.
   const pending = mount(ctx, { lanes: [{ id: "a", region: "cn", mode: "priority", order: [] }] });
   await new Promise((resolve) => setTimeout(resolve, 20));
-  assert.equal(registered.length, 4, `expected 4 routes immediately, got ${registered.length}`);
+  assert.equal(registered.length, 5, `expected 5 routes immediately, got ${registered.length}`);
   const api = await pending;
   await api.dispose();
 });
@@ -92,6 +92,6 @@ test("routePaths reports what was actually registered", async () => {
   const { ctx } = host();
   const { mount } = await import("../lib/index.js");
   const api = await mount(ctx, { lanes: [] });
-  assert.deepEqual(api.routePaths.map((p) => p.split("/").pop()).sort(), ["accounts", "refresh", "save", "status"]);
+  assert.deepEqual(api.routePaths.map((p) => p.split("/").pop()).sort(), ["accounts", "diagnose", "refresh", "save", "status"]);
   await api.dispose();
 });

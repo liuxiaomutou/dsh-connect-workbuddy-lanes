@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createRoutes, STATUS_PATH, ACCOUNTS_PATH, isLoopbackRequest, hostNameOf } from "../lib/routes.js";
+import { createRoutes, STATUS_PATH, ACCOUNTS_PATH, isLoopbackRequest, hostNameOf , DIAGNOSE_PATH } from "../lib/routes.js";
 
 function fakeReq(url, { host = "127.0.0.1:3080", origin = "http://127.0.0.1:3080", method = "GET" } = {}) {
   return { url, method, headers: { host, ...(origin === undefined ? {} : { origin }) } };
@@ -122,6 +122,40 @@ test("hostNameOf keeps an IPv6 literal whole", () => {
   assert.equal(hostNameOf("[::1]:3080"), "::1");
   assert.equal(hostNameOf("[::1]"), "::1");
   assert.equal(hostNameOf("localhost:80"), "localhost");
+});
+
+test("the diagnose route reports what a restore would decide, without writing", async () => {
+  /**
+   * WHY THIS ROUTE EXISTS. The "hide the upstream provider" switch has exactly one
+   * visible symptom — the picker still lists both groups — and several possible
+   * causes that need different fixes. This route answers which one it is, from the
+   * process that owns the write, instead of leaving it to be guessed at.
+   */
+  const calls = [];
+  const handle = createRoutes({
+    describe: async () => ({ ok: true, lanes: [] }),
+    accounts: async () => [],
+    diagnose: async () => ({ ok: true, upstream: { ns: "dsh-connect-workbuddy", regions: { cn: false } }, restorePlan: [{ region: "cn", to: true }] }),
+  });
+  const res = { writeHead(status) { calls.push(status); }, end(body) { calls.push(body); } };
+  const handled = await handle(
+    { url: DIAGNOSE_PATH, method: "GET", headers: { host: "127.0.0.1:3080", accept: "application/json" } },
+    res,
+  );
+  assert.equal(handled, true);
+  assert.equal(calls[0], 200);
+  const body = JSON.parse(calls[1]);
+  assert.deepEqual(body.restorePlan, [{ region: "cn", to: true }], "the decision is reported, not implied");
+  assert.equal(body.upstream.regions.cn, false, "and so is the actual upstream state");
+});
+
+test("a host without the diagnose handler still answers, with a reason", async () => {
+  const handle = createRoutes({ describe: async () => ({ ok: true }), accounts: async () => [] });
+  const calls = [];
+  const res = { writeHead(status) { calls.push(status); }, end(body) { calls.push(body); } };
+  await handle({ url: DIAGNOSE_PATH, method: "GET", headers: { host: "127.0.0.1:3080" } }, res);
+  assert.equal(calls[0], 200);
+  assert.match(calls[1], /diagnostics unavailable/);
 });
 
 test("?refresh=1 reaches the roster as a request for a fresh round", async () => {

@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.22.3
+
+### 诊断：「取消隐藏」仍然无效——先让它可观测
+
+0.22.2 之后 `regions.cn.enabled` 仍是 `false`。我在本地把写入 payload 完整验过一遍：
+`mutate(ns, [{op:"set", path:["regions"], value:{cn:{enabled:true,...}}}])` 形状正确，
+`regionEnabledOf` 也读得回来。所以问题不在"算错了该写什么"，而在**这次写入在真实宿主上
+没有落盘**——而这一点我此前一直靠推断。
+
+同一个症状至少有四种成因，各自需要不同的修法：
+
+1. 这个 fiber 里根本没有 `settings` 服务；
+2. `describe()` 里找不到上游那一行；
+3. 宿主接受了 op 但文档没变（快照 / 只重建不写盘）；
+4. 恢复分支压根没被执行。
+
+**新增 `GET /plugins/dsh-connect-workbuddy-lanes/diagnose`（只读）**，从**服务端**回答这四个
+问题：`settings` 服务在不在、上游行是哪个、每个区域**读回来的真实 `enabled`**、开关保存的意图、
+以及「现在关掉开关会恢复哪些区域」（`restorePlan`）。
+
+它不写任何东西。要的就是让"按钮没反应"变成一句可回答的话。
+
+### 写入结果现在会被读回验证
+
+`mutate` 返回 ok **不等于**值变了。恢复分支现在写完立刻**读回**，不一致就 warn，并把该区域
+需要手填的 YAML 一起打出来——包含 `enabled: true`。同时把恢复计划本身也打进日志：
+
+```
+workbuddy-lanes: restore plan = [{"region":"cn","to":true}] (configured=["cn"], remembered=null)
+```
+
+这条日志能直接区分"没算对"和"没写进去"。
+
+### 测试
+
+新增 2 项路由测试（诊断路由报告决策、缺 handler 时给原因）；两条路由计数断言随新增路由更新。
+全套 230 项通过（其余 14 项因本机未安装 `@earendil-works/pi-ai` 等 peer 依赖无法运行，
+改动前后失败集合逐条一致）。
 ## 0.22.2
 
 ### 修复：取消了隐藏，但原先的 provider 依然没有出现
