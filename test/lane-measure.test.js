@@ -153,9 +153,12 @@ test("one dead balance read blanks one row, and says why", async () => {
 test("the region services expose ONE shared measure to every lane and route", async () => {
   // The unit above proves the measurement deduplicates. This pins the WIRING: a
   // lane runtime handed a region's services must use that region's round rather
-  // than falling back to measuring for itself. The fallback exists for test hosts
-  // that build a runtime directly, which is exactly why it can silently regress
-  // the real path if the services stop offering `measure`.
+  // than falling back to measuring for itself.
+  //
+  // IT ALSO PINS WHAT A LANE DOES *NOT* DO. `describe()` PEEKS: opening /status
+  // must never start a balance round, because the card calls it on every panel open
+  // and every 60s. The round is started by /accounts (or an explicit refresh), and
+  // the lanes then render from it.
   const { createLaneRuntime } = await import("../lib/lane.js");
   const accounts = [{ id: "a", accountName: "a" }, { id: "b", accountName: "b" }];
   let reads = 0;
@@ -171,6 +174,49 @@ test("the region services expose ONE shared measure to every lane and route", as
     spec: { id, provider: "workbuddy-" + id, label: id, region: "cn", mode: "priority", order: ["a", "b"] },
     runtime: { ...runtime, measure },
   }));
+
   await Promise.all(lanes.map((lane) => lane.describe()));
-  assert.equal(reads, 2, "three lanes over two accounts must cost two reads, not six");
+  assert.equal(reads, 0, "opening /status must not start a balance round");
+
+  // The card's roster read (or an explicit refresh) is what pays for the round.
+  await measure({ refresh: true });
+  assert.equal(reads, 2, "one round for two accounts, however many lanes exist");
+
+  // And the lanes now render from that round without reading anything new.
+  await Promise.all(lanes.map((lane) => lane.describe()));
+  assert.equal(reads, 2, "a peeked round is reused, not re-read");
+});
+
+test("describe() FORWARDS the peek flag instead of silently measuring", async () => {
+  // THE BUG THIS PINS. The lane runtime wraps the region measurement in a private
+  // `measure()` — and that wrapper used to call `runtime.measure()` with NO
+  // arguments. `createMeasurement` therefore never saw `peek`, answered with a
+  // full round, and /status kept paying one balance read per account on every panel
+  // open and every 60s poll. The flag was implemented, documented, and dead.
+  //
+  // A forwarding wrapper that forgets its arguments is invisible in review and
+  // costs exactly the latency it was built to save, so it is pinned at the seam:
+  // the wrapper must pass its options through, and a peek must reach the counter.
+  const { createLaneRuntime } = await import("../lib/lane.js");
+  const seen = [];
+  const measure = async (options) => { seen.push(options); return undefined; };
+  const runtime = {
+    store: { accounts: async () => [], credentialFor: async () => undefined },
+    client: { fetchCredits: async () => ({ total: 1 }) },
+    catalog: { current: () => [] },
+    measure,
+  };
+  const api = { workBuddyWebStatus: async () => ({ pool: { accounts: [] } }) };
+  const lane = createLaneRuntime({
+    api,
+    spec: { id: "x", provider: "workbuddy-x", label: "x", region: "cn", mode: "priority", order: [] },
+    runtime,
+  });
+
+  await lane.describe();
+  assert.equal(seen.length, 1, "describe must consult the measurement exactly once");
+  assert.equal(seen[0].peek, true, "an ordinary /status must PEEK, never start a round");
+
+  await lane.describe({ refresh: true });
+  assert.equal(seen[1].peek, false, "an explicit refresh must be allowed to re-measure");
 });

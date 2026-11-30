@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.21.2
+
+### 修复：设置页打开还是慢——`/status` 仍在每次读取余额
+
+0.21.0 把 `/accounts` 的重复测量消掉了，但打开设置页仍然要等好几秒。继续量下去发现剩下的问题在
+**测量本身被放在了 `/status` 的必经路径上**，而且中间还有一个转发丢参数的 bug。
+
+**问题一：`/status` 不该读余额。** 它只需要**排名**，排名需要余额的**数值**，但不需要**新鲜的**。
+余额由 `/accounts` 负责读一轮，`/status` 应该直接用那一轮。现在 `describe()` 默认 `peek`：有快照就
+用，没有就渲染「未读取」——不发起任何上游请求。`?refresh=1`（刷新 / 重新读取）仍然会真读。
+
+**问题二：转发包装把参数丢了。** lane 里有一层私有 `measure()` 包装，原本写成
+
+```js
+async function measure() { return runtime.measure(); }   // ← options 被吞掉
+```
+
+于是上层传的 `{ peek: true }` 永远到不了 `createMeasurement`，peek 分支写了却从来没被执行过。
+这正是「优化做了、还是慢」的直接原因：标志实现了、注释写了、实际是死代码。
+
+**问题三：同一条排名路径下 vault 被重复读。** `rankLane` 走上游的 `detail:"fast"` 本地路径，但本地
+路径仍会读凭据库 3~4 次（`accounts` / `status` / `current` / `selectionLost`），5 条 lane 就是约 20 次。
+现在 region 级共享一个 2 秒 TTL 的只读 memo（写入与 `setRotatedAccount` 直通），5 条 lane 共用一轮。
+
+**实测（同一套桩，5 lane × 4 账号，模拟卡片打开时两路并发）**：
+
+```
+旧代码 (0.20.2)    575ms   vault 读取 10 次   余额请求 20 次
+新代码 (0.21.2)    135ms   vault 读取  2 次   余额请求  4 次
+```
+
+### 测试
+
+新增 2 项：`describe()` 必须转发 `peek`（锁死转发丢参数这个 bug）、`/status` 不发起余额轮次而
+`/accounts` 发起且被复用。全套 223 项。
+
 ## 0.21.1
 
 ### 修复：图片仍然失败——`ctx.get` 默认是严格读取
