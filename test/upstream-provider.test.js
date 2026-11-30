@@ -149,6 +149,50 @@ test("writing through a live reference reaches the document and keeps its siblin
   assert.equal(regionEnabledOf(settings.describe()[0], "cn"), false, "the write is readable back");
 });
 
+test("a profile hidden by an OLDER build is restored even with no remembered value", async () => {
+  /**
+   * THE UPGRADE CASE, reported as「取消了隐藏，但是原先的 provider 依然没有出现」.
+   *
+   * 0.22.0 hid the provider without recording what it replaced. 0.22.1 then trusted
+   * `remember` alone, so on that profile the record was empty, the plugin concluded
+   * it had never touched anything, and the provider stayed hidden forever.
+   */
+  const { restoreTargetsOf } = await import("../lib/upstream-provider.js");
+  const row = upstreamRow({ cn: { enabled: false, keep: 1 } });
+  const targets = restoreTargetsOf({ remember: undefined, adopted: [], configured: ["cn"], row });
+  assert.deepEqual(targets, [{ region: "cn", to: true }], "the hidden, configured region must go back on");
+});
+
+test("a REMEMBERED false wins over the restore fallback", async () => {
+  // The user had this region off before the lane switch existed; "restore" means
+  // putting it back to OFF, which only the remembered value can tell us.
+  const { restoreTargetsOf } = await import("../lib/upstream-provider.js");
+  const row = upstreamRow({ cn: { enabled: false }, global: { enabled: false } });
+  const targets = restoreTargetsOf({
+    remember: { global: false },
+    adopted: [],
+    configured: ["cn", "global"],
+    row,
+  });
+  const byRegion = Object.fromEntries(targets.map((entry) => [entry.region, entry.to]));
+  assert.equal(byRegion.global, false, "a remembered false must stay off, not be bulldozed back on");
+  assert.equal(byRegion.cn, true, "an unrecorded, hidden region falls back to on");
+});
+
+test("a region that is neither configured nor remembered is left alone", async () => {
+  // The switch must never reach out and enable something the user was not using.
+  const { restoreTargetsOf } = await import("../lib/upstream-provider.js");
+  const row = upstreamRow({ cn: { enabled: false }, global: { enabled: false } });
+  const targets = restoreTargetsOf({ remember: undefined, adopted: [], configured: ["cn"], row });
+  assert.deepEqual(targets.map((entry) => entry.region), ["cn"], "global is untouched");
+});
+
+test("a region already switched on is not rewritten", async () => {
+  const { restoreTargetsOf } = await import("../lib/upstream-provider.js");
+  const targets = restoreTargetsOf({ remember: undefined, adopted: [], configured: ["cn"], row: upstreamRow({ cn: { enabled: true } }) });
+  assert.deepEqual(targets, [], "nothing to repair");
+});
+
 test("no upstream row means a named refusal, not a throw", async () => {
   const result = await setUpstreamRegionEnabled({ settings: fakeSettings({ rows: [] }), region: "cn", enabled: false });
   assert.deepEqual(result, { ok: false, reason: "upstream-settings-not-found" });
