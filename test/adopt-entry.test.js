@@ -183,3 +183,52 @@ test("a save with an existing row goes through mutate, not adoption", async () =
   assert.deepEqual(written[0].ops, [{ op: "set", path: ["lanes"], value: [{ id: "x", provider: "workbuddy-x", label: "WorkBuddy · x", region: "cn", mode: "priority", order: [], enabled: true }] }]);
   await api.dispose();
 });
+
+test("first-run adoption carries the provider switch with the lanes", async () => {
+  // THE BUG. The adoption branch returned `{ lanes }` only — it dropped
+  // `adoptModelPicker` AND still answered `ok: true`. The card showed the checkbox
+  // ticked, the profile gained no such field, and the upstream provider was never
+  // hidden. A success that silently discards half the payload is worse than a
+  // failure: nothing to retry, nothing to read.
+  const edits = [];
+  const editor = {
+    entries: () => [{ options: { id: "dsh-connect-workbuddy-lanes", name: "dsh-connect-workbuddy-lanes" }, fiber: { state: 2 } }],
+    async edit(entry, change) { edits.push(change()); },
+  };
+  const settings = {
+    // No namespace yet — this is the first save on a fresh install.
+    describe: () => [],
+    async mutate() { throw new Error("mutate must not be reached on the adoption path"); },
+  };
+  let saveHandler;
+  const ctx = {
+    logger: { info() {}, warn() {}, error() {} },
+    llm: { registerAdapter: () => () => {}, registerConfigurableProviders: () => () => {} },
+    settings,
+    configEditor: editor,
+    webServer: { register(entry) { if (entry.path.endsWith("/save")) saveHandler = entry.handler; return () => {}; } },
+    get: (key) => (key === "settings" ? settings : key === "configEditor" ? editor : undefined),
+    effect: () => () => {},
+  };
+  const { mount } = await import("../lib/index.js");
+  const api = await mount(ctx, { lanes: [] });
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  edits.length = 0; // ignore the boot-time adoption
+
+  const payload = JSON.stringify({ lanes: [{ id: "pool", region: "cn", mode: "priority", order: [] }], adoptModelPicker: { enabled: true } });
+  const out = await new Promise((resolve) => {
+    const res = { writeHead(status) { this.status = status; }, end(text) { resolve({ status: this.status, body: text }); } };
+    saveHandler(
+      { url: "/plugins/dsh-connect-workbuddy-lanes/save", method: "POST",
+        headers: { "content-type": "application/json", host: "127.0.0.1:3080", origin: "http://127.0.0.1:3080" },
+        on(event, fn) { if (event === "data") fn(Buffer.from(payload)); if (event === "end") fn(); } },
+      res,
+    );
+  });
+
+  assert.equal(out.status, 200);
+  assert.equal(edits.length, 1);
+  assert.equal(edits[0].adoptModelPicker?.enabled, true, "the switch must be part of the adopted config");
+  assert.equal(edits[0].lanes.length, 1, "and so must the lanes");
+  await api.dispose();
+});
