@@ -1,5 +1,60 @@
 # Changelog
 
+## 0.22.5
+
+### 真凶：`HMR transactions cannot be nested`
+
+0.22.4 那行诊断把答案直接打出来了：
+
+```
+恢复写入被拒绝：cn write-refused (HMR transactions cannot be nested)
+```
+
+**根因是写入的时机，不是内容。** 完整因果链：
+
+```
+mount()                      ← 宿主在 reconcile 这份 profile patch,本身就在一个 HMR 事务里
+  └─ settings.mutate()
+       └─ configEditor.edit()
+            └─ hmr.runExclusive()   ← AsyncLocalStorage 检测到已嵌套 → 拒绝
+```
+
+`runExclusive` 的实现就一句检查：
+
+```js
+if (this.executing.getStore()) return Promise.reject(new Error("HMR transactions cannot be nested"));
+```
+
+所以从 `mount` 里发出的每一次设置写入都被拒绝了——而 payload 是对的、volatile 路径校验是通过的、
+读回也是对的。**前三个版本我一直在检查内容，而问题在时机。**
+
+### 什么能逃出事务，实测过
+
+| 方式 | 结果 |
+|---|---|
+| 直接调用 | ✗ 被拒 |
+| `queueMicrotask` | ✗ 微任务继承上下文 |
+| `setTimeout` / `setImmediate` | ✗ **定时器回调同样继承 `AsyncLocalStorage`** |
+| `AsyncResource.runInAsyncScope` | ✗ 仍被拒 |
+| `hmr.executing.exit(fn)` | ✓ |
+| 入站 HTTP 请求（新上下文） | ✓ |
+
+注意第三行：**单纯"延迟一下"是不够的**。我一开始就是这么想的，实测才发现没用。
+
+现在用 `hmr.executing.exit()`（HMR 自己在 `watchConfig` 里用的同一个口子），并加了一层
+重试（0 / 250 / 750 / 2000ms）兜底——嵌套状态是瞬态的，事务结束就恢复。
+
+那个 private 字段是防御式读取的：拿不到就退化成重试，不假装知道内部结构。
+
+### 测试
+
+新增 2 项，用 node 自己的 `AsyncLocalStorage` 复现宿主的嵌套检查（不 mock）：
+
+- `executing.exit()` 能让写入通过；
+- **裸 `setTimeout` 不能**——锁住这一点，防止后来人以为"延迟一下就行了"而把 escape hatch 删掉。
+
+全套 233 项通过（其余 14 项因本机未安装 `@earendil-works/pi-ai` 等 peer 依赖无法运行，
+改动前后失败集合逐条一致）。
 ## 0.22.4
 
 ### 让"开关没反应"变成一句能回答的话

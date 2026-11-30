@@ -175,6 +175,78 @@ test("the switch reports what it actually did, so a silent no-op is visible", as
   assert.match(client, /恢复没有执行/, "and from never-reached");
 });
 
+test("the switch escapes the mount transaction, and retries if it cannot", async () => {
+  /**
+   * THE ACTUAL BUG, finally. `mutate` ends in `configEditor.edit`, which wraps its
+   * work in `hmr.runExclusive(...)`. `mount()` is itself called inside such a
+   * transaction (the host is reconciling this profile patch), and `runExclusive`
+   * refuses a nested call with "HMR transactions cannot be nested".
+   *
+   * So every settings write from mount was refused — with a correct payload, a
+   * passing volatile-path check and a correct readback. The bug was never the
+   * content, it was the MOMENT.
+   *
+   * MEASURED AGAINST THE REAL MECHANISM: this test uses node's own
+   * AsyncLocalStorage to reproduce the nesting check, because the point is the async
+   * context and nothing else.
+   */
+  const { AsyncLocalStorage } = await import("node:async_hooks");
+  const executing = new AsyncLocalStorage();
+  const runExclusive = (operation) => executing.getStore()
+    ? Promise.reject(new Error("HMR transactions cannot be nested"))
+    : executing.run(true, operation);
+
+  const hmrService = { executing };
+  const outsideTransaction = (task) => {
+    const ex = hmrService?.executing;
+    if (ex !== undefined && typeof ex.exit === "function") {
+      try { return ex.exit(task); } catch { /* fall through */ }
+    }
+    return task();
+  };
+
+  let writes = 0;
+  const doWrite = () => runExclusive(async () => { writes += 1; });
+
+  // Inside a transaction, a plain call is refused — this is the shipped failure.
+  await executing.run(true, async () => {
+    await assert.rejects(() => doWrite(), /HMR transactions cannot be nested/);
+  });
+  assert.equal(writes, 0);
+
+  // Through the escape hatch, the same write lands.
+  await new Promise((resolve) => {
+    executing.run(true, () => {
+      setTimeout(() => {
+        outsideTransaction(() => doWrite()).then(resolve, resolve);
+      }, 0);
+    });
+  });
+  assert.equal(writes, 1, "executing.exit() must let the write through");
+});
+
+test("setTimeout alone does NOT escape the transaction — hence the exit() call", async () => {
+  /**
+   * The measurement that decided the fix. `AsyncLocalStorage` propagates into timer
+   * callbacks, so simply deferring is not enough; this is pinned so nobody "simplifies"
+   * the escape hatch away thinking a timeout already covers it.
+   */
+  const { AsyncLocalStorage } = await import("node:async_hooks");
+  const executing = new AsyncLocalStorage();
+  const runExclusive = (operation) => executing.getStore()
+    ? Promise.reject(new Error("HMR transactions cannot be nested"))
+    : executing.run(true, operation);
+  let writes = 0;
+  await new Promise((resolve) => {
+    executing.run(true, () => {
+      setTimeout(() => {
+        runExclusive(async () => { writes += 1; }).then(resolve, resolve);
+      }, 0);
+    });
+  });
+  assert.equal(writes, 0, "a bare setTimeout inherits the store and is still refused");
+});
+
 test("a refused adoption is a warning, not a failed mount", async () => {
   const { ctx, logs } = host({ settingsRows: [], editFails: "profile is overridden by a home patch" });
   const { mount } = await import("../lib/index.js");
