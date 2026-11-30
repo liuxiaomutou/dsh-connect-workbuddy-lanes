@@ -84,3 +84,71 @@ test("an explicit empty selection means NO image models, not 'the default'", asy
   const withImages = models.filter((model) => (model.inputModalities ?? []).includes("image"));
   assert.deepEqual(withImages, [], "no model may claim image support");
 });
+
+test("with no saved selection, the upstream's default rule supplies the image models", async () => {
+  // THE REPORTED STATE. The upstream card shows most models with 「图片」 ticked, but
+  // those ticks are the upstream's DEFAULT RULE — nothing is saved in
+  // `imageModelIds`. A lane that only reads the saved list therefore shows ZERO image
+  // models and contradicts the card right next to it.
+  //
+  // `imageDefaultFor` was missing from the upstream loader's optional exports, so the
+  // rule could never be applied. This pins that it is wired.
+  const settings = {
+    // No imageModelIds, no imageSelectionExplicit — a fresh, never-edited profile.
+    describe: () => [{ ns: "dsh-connect-workbuddy", value: { regions: { cn: {} } } }],
+    async mutate() {},
+  };
+  const captured = {};
+  const ctx = {
+    logger: { info() {}, warn() {}, error() {} },
+    llm: {
+      registerAdapter(providers, adapter) { captured.providers = providers; captured.adapter = adapter; return () => {}; },
+      registerConfigurableProviders: () => () => {},
+    },
+    settings,
+    attachments: { readImageRequest: async () => ({}) },
+    webServer: { register: () => () => {} },
+    get: (key) => (key === "settings" ? settings : key === "attachments" ? ctx.attachments : undefined),
+    effect: () => () => {},
+  };
+  const api = await mount(ctx, { lanes: [{ id: "pool", region: "cn", mode: "priority", order: [] }] });
+  await new Promise((resolve) => setTimeout(resolve, 1800));
+  const models = await captured.adapter.listModels(captured.providers[0]);
+  await api.dispose();
+
+  const withImages = models.filter((model) => (model.inputModalities ?? []).includes("image"));
+  assert.ok(
+    withImages.length > 0,
+    "the default rule must supply image models when nothing is saved, got none of " + models.length,
+  );
+});
+
+test("a saved explicit selection still wins over the default rule", async () => {
+  const settings = {
+    describe: () => [{
+      ns: "dsh-connect-workbuddy",
+      value: { regions: { cn: { imageModelIds: ["glm-5.3"], imageSelectionExplicit: true } } },
+    }],
+    async mutate() {},
+  };
+  const captured = {};
+  const ctx = {
+    logger: { info() {}, warn() {}, error() {} },
+    llm: {
+      registerAdapter(providers, adapter) { captured.providers = providers; captured.adapter = adapter; return () => {}; },
+      registerConfigurableProviders: () => () => {},
+    },
+    settings,
+    attachments: { readImageRequest: async () => ({}) },
+    webServer: { register: () => () => {} },
+    get: (key) => (key === "settings" ? settings : key === "attachments" ? ctx.attachments : undefined),
+    effect: () => () => {},
+  };
+  const api = await mount(ctx, { lanes: [{ id: "pool", region: "cn", mode: "priority", order: [] }] });
+  await new Promise((resolve) => setTimeout(resolve, 1800));
+  const models = await captured.adapter.listModels(captured.providers[0]);
+  await api.dispose();
+
+  const ids = models.filter((model) => (model.inputModalities ?? []).includes("image")).map((model) => model.id);
+  assert.deepEqual(ids, ["glm-5.3"], "only the saved selection may claim image support");
+});
