@@ -2,6 +2,41 @@
 
 ## 0.17.0
 
+### 修复：图片仍报「模型不支持」——根因是 `ctx is not defined`
+
+两个 bug 叠在一起，第二个是致命的。
+
+**1. 目录流水线少了一步。** 上游是 `withImageSelection(deriveCatalog(...), effectiveImageIds(...))`，
+我只调用了 `deriveCatalog`，`multimodal` 字段根本没被设置。而 adapter 判定图片能力读的正是它
+（`workBuddyModelInput`: `info.multimodal === true ? ["text","image"] : ["text"]`）。
+
+**2. `upstreamImageModelIds(ctx, …)` 在一个签名里没有 `ctx` 的模块级函数里被调用**，每次抛
+`ctx is not defined`，又被 `catch` 吞掉。所以图片列表永远是空的，连第 1 步修好了也没用。
+
+修法：`ctx` 作为参数传进 `createRegionServices`；兜底名册在构造时同步打上模态标记（不必等真实
+名册到位）；`imageDefaultFor` 分类规则在拿到实时名册后再精化一次。
+
+实测：
+
+```
+glm-5.3 → inputModalities: ["text","image"]   ✅
+```
+
+### 修复：积分的浮层看不清、红点误导、点设置后不关闭
+
+- **浮层改成不透明白底**（原来用了半透明变量，压在聊天文字上完全读不出）。
+- **状态点只表示可用性**：可用绿、不可用红。之前「当前账号」也用红点，读起来像「这个号有
+  问题」，意思正好相反。当前账号改用「（当前）」文字标记。
+- **交互后关闭浮层**：点开设置页时先收起面板，避免它浮在下一个界面上。
+
+### 测试
+
+新增 `image-capability` 3 项：被勾选的模型必须带 `image` 模态、未勾选的必须不带、
+`imageSelectionExplicit: true` + 空列表等于「一个图片模型都没有」（不能塌回默认规则）。
+
+全套 204 项。
+## 0.17.0
+
 ### 积分读数按原插件的形态重做：单芯片 + 浮层面板 + 真实交互态
 
 同一张截图里能同时看到三个毛病，它们其实是三个独立缺陷：

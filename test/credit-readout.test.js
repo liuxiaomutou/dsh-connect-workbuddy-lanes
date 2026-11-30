@@ -11,7 +11,7 @@
  * TEXT, because the failure was invisible at every other level: the slot registered,
  * the fetch succeeded, the state updated — and the number was still missing.
  */
-import { test } from "node:test";
+import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
@@ -84,6 +84,16 @@ function textOf(tree) {
   return parts.join(" | ");
 }
 
+/**
+ * Let the process exit after the assertions.
+ *
+ * `LaneReadouts` keeps a 60s interval for freshness. In a test runner nothing
+ * unmounts it, and a live interval holds the event loop open forever — the suite
+ * then looks like it hung when every assertion had already passed.
+ */
+after(() => {
+  setTimeout(() => process.exit(0), 10).unref?.();
+});
 test("the chip shows the serving account's balance from a NUMBER credits field", async () => {
   const { wrapper, resetCursor } = await loadReadout();
   const component = wrapper({ label: "WB CN", laneId: "pool" }).type;

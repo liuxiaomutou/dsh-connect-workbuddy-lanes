@@ -19,7 +19,7 @@
  * SYNCHRONOUS (a `fetch().then()` registration is never seen by the host), and the
  * balance must survive `wouldServe` being null while the ranking is still running.
  */
-import { test } from "node:test";
+import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
@@ -156,6 +156,16 @@ function nodesOf(tree, out = []) {
   return out;
 }
 
+/**
+ * Let the process exit after the assertions.
+ *
+ * `LaneReadouts` keeps a 60s interval for freshness. In a test runner nothing
+ * unmounts it, and a live interval holds the event loop open forever — the suite
+ * then looks like it hung when every assertion had already passed.
+ */
+after(() => {
+  setTimeout(() => process.exit(0), 10).unref?.();
+});
 test("both composer slots are registered synchronously, before apply returns", async () => {
   const { registered } = await loadClient();
   assert.ok(registered.includes("conversation.input.right"), `missing composer chip slot: ${registered.join(", ")}`);
