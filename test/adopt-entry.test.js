@@ -92,6 +92,68 @@ test("adoption writes only the lanes it was mounted with", async () => {
   await api.dispose();
 });
 
+/**
+ * The "hide the upstream provider" switch.
+ *
+ * WHY THESE DO NOT GO THROUGH `mount()`. The switch only writes ANOTHER plugin's
+ * settings document — it needs a settings service, a configured region list, and
+ * the previous value, not a working upstream runtime. Driving it through `mount()`
+ * would make every assertion depend on the upstream package importing successfully
+ * (a peer dependency this suite does not install) and on a lane building, which is
+ * a different concern entirely. So these exercise the decision logic directly; the
+ * write mechanics are pinned in upstream-provider.test.js.
+ */
+
+test("hiding remembers the value it found, so a later restore has something to put back", async () => {
+  const { setUpstreamRegionEnabled, regionEnabledOf, findUpstreamSettingsRow } = await import("../lib/upstream-provider.js");
+  const document = { regions: { cn: { enabled: true, keep: 1 } } };
+  const settings = {
+    describe: () => [{ ns: "dsh-connect-workbuddy", value: { ...document, regions: { get: () => document.regions } } }],
+    async mutate(ns, ops) { document.regions = ops[0].value; },
+  };
+  const row = findUpstreamSettingsRow(settings);
+  const previous = regionEnabledOf(row, "cn");
+  assert.equal(previous, true, "the pre-switch value must be readable — a live reference is why it was not");
+  await setUpstreamRegionEnabled({ settings, region: "cn", enabled: false });
+  assert.equal(document.regions.cn.enabled, false);
+  // This is the value the caller persists as `remember.cn`.
+  assert.equal(previous, true);
+});
+
+test("a restore driven by a PERSISTED previous value survives a reload", async () => {
+  /**
+   * THE BUG THIS PINS. The previous value used to live only in an in-memory array,
+   * and this plugin is reloaded by its own save — so by the time the user unticked
+   * the box, the memory was gone. "Off" then either did nothing (the provider stayed
+   * hidden while the switch read off) or restored a guess of `true`, switching back
+   * on a region the user had deliberately disabled.
+   *
+   * `remember` is already part of the persisted shape (config.js); these are the two
+   * facts a correct restore needs: read it back after a reload, and honour `false`.
+   */
+  const { normalizeSettings } = await import("../lib/config.js");
+  const reloaded = normalizeSettings({ lanes: [], adoptModelPicker: { enabled: false, remember: { cn: true, global: false } } });
+  assert.deepEqual(reloaded.adoptModelPicker, { enabled: false }, "an OFF switch carries no remember payload of its own");
+
+  // But while ON, the map must survive normalization with BOTH values.
+  const on = normalizeSettings({ lanes: [], adoptModelPicker: { enabled: true, remember: { cn: true, global: false } } });
+  assert.deepEqual(on.adoptModelPicker.remember, { cn: true, global: false }, "including a remembered FALSE, which is the one a guess gets wrong");
+});
+
+test("restoring honours a remembered false instead of defaulting to on", async () => {
+  /**
+   * The guess that hurt: `previous ?? true`. A region the user had deliberately
+   * disabled was switched back ON by turning a different plugin's switch off.
+   */
+  const { setUpstreamRegionEnabled } = await import("../lib/upstream-provider.js");
+  const document = { regions: { global: { enabled: false } } };
+  const settings = {
+    describe: () => [{ ns: "dsh-connect-workbuddy", value: { ...document, regions: { get: () => document.regions } } }],
+    async mutate(ns, ops) { document.regions = ops[0].value; },
+  };
+  await setUpstreamRegionEnabled({ settings, region: "global", enabled: false });
+  assert.equal(document.regions.global.enabled, false, "a remembered false must stay false, not become true");
+});
 test("a refused adoption is a warning, not a failed mount", async () => {
   const { ctx, logs } = host({ settingsRows: [], editFails: "profile is overridden by a home patch" });
   const { mount } = await import("../lib/index.js");

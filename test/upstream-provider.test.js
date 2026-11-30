@@ -52,12 +52,25 @@ test("regionEnabledOf reads the region flag, and undefined when absent", () => {
   assert.equal(regionEnabledOf({ value: null }, "cn"), undefined);
 });
 
-test("withdrawing writes exactly one path and reports the previous value", async () => {
-  const settings = fakeSettings({ rows: [upstreamRow({ cn: { enabled: true, other: "kept" } })] });
+test("withdrawing writes the WHOLE regions field, merged, and reports the previous value", async () => {
+  /**
+   * WHY THE WHOLE FIELD AND NOT A SUB-PATH. `regions` is volatile upstream, so
+   * `describe()` hands it back as a live `{get(): T}` reference. `mutate` stores
+   * whatever it is given AT the path, so a sub-path write descends into something
+   * that is not the document — the write reports success and the picker does not
+   * change. The upstream learned this the hard way (see its catalog-write module)
+   * and always writes the merged FIELD at `["regions"]`; this pins that we do too.
+   */
+  const settings = fakeSettings({ rows: [upstreamRow({ cn: { enabled: true, other: "kept" }, global: { enabled: true } })] });
   const result = await setUpstreamRegionEnabled({ settings, region: "cn", enabled: false });
   assert.deepEqual(result, { ok: true, changed: true, previous: true });
   assert.equal(settings.writes.length, 1);
-  assert.deepEqual(settings.writes[0].ops, [{ op: "set", path: ["regions", "cn", "enabled"], value: false }]);
+  const ops = settings.writes[0].ops;
+  assert.equal(ops.length, 1);
+  assert.deepEqual(ops[0].path, ["regions"], "the field, never a sub-path");
+  assert.equal(ops[0].value.cn.enabled, false, "the target region is switched off");
+  assert.equal(ops[0].value.cn.other, "kept", "and its other keys survive the merge");
+  assert.equal(ops[0].value.global.enabled, true, "the sibling region is untouched");
 });
 
 test("a value that already matches is not rewritten", async () => {
@@ -71,13 +84,69 @@ test("a value that already matches is not rewritten", async () => {
 test("restoring writes the remembered value back", async () => {
   const settings = fakeSettings({ rows: [upstreamRow({ cn: { enabled: false } })] });
   await setUpstreamRegionEnabled({ settings, region: "cn", enabled: true });
-  assert.deepEqual(settings.writes[0].ops, [{ op: "set", path: ["regions", "cn", "enabled"], value: true }]);
+  assert.deepEqual(settings.writes[0].ops[0].path, ["regions"]);
+  assert.equal(settings.writes[0].ops[0].value.cn.enabled, true);
 });
 
-test("each region is an independent path", async () => {
-  const settings = fakeSettings({ rows: [upstreamRow({ cn: { enabled: true }, global: { enabled: true } })] });
+test("writing one region leaves the other alone", async () => {
+  const settings = fakeSettings({ rows: [upstreamRow({ cn: { enabled: true, keep: 1 }, global: { enabled: true, keep: 2 } })] });
   await setUpstreamRegionEnabled({ settings, region: "global", enabled: false });
-  assert.deepEqual(settings.writes[0].ops, [{ op: "set", path: ["regions", "global", "enabled"], value: false }]);
+  const value = settings.writes[0].ops[0].value;
+  assert.equal(value.global.enabled, false);
+  assert.equal(value.global.keep, 2, "the target region keeps its other keys");
+  assert.deepEqual(value.cn, { enabled: true, keep: 1 }, "the sibling region is byte-identical");
+});
+
+test("a VOLATILE live reference is read, not mistaken for an empty slot", async () => {
+  /**
+   * THE BUG THIS PINS, and it is why the switch looked broken.
+   *
+   * `regions` is declared `asVolatile(...)` upstream, so `describe()` hands back
+   * `{ get(): T }` in its place. The old reader did `value.regions[region]` — on a
+   * reference the only key is `get`, so it answered `undefined` for EVERY region,
+   * ALWAYS. Two consequences: the card could not report the current state, and the
+   * "remember the previous value" step recorded `undefined` then defaulted it to
+   * `true`, so turning the switch off restored a guess instead of what was there.
+   */
+  const document = { regions: { cn: { enabled: false, keep: 1 }, global: { enabled: true } } };
+  const row = {
+    ns: "dsh-connect-workbuddy",
+    value: { ...document, regions: { get: () => document.regions } },
+  };
+  assert.equal(regionEnabledOf(row, "cn"), false, "a live reference must be peeled, not indexed");
+  assert.equal(regionEnabledOf(row, "global"), true);
+  assert.equal(regionEnabledOf(row, "nope"), undefined, "an absent region is still undefined");
+});
+
+test("the three shapes describe() can return all unwrap to the same region map", async () => {
+  const { unwrapRegionsField } = await import("../lib/upstream-provider.js");
+  const expected = { cn: { enabled: true } };
+  assert.deepEqual(unwrapRegionsField({ cn: { enabled: true } }), expected, "the bare field");
+  assert.deepEqual(unwrapRegionsField({ authFile: "x", regions: { cn: { enabled: true } } }), expected, "the whole section");
+  assert.deepEqual(unwrapRegionsField({ get: () => ({ cn: { enabled: true } }) }), expected, "a live reference");
+  assert.deepEqual(unwrapRegionsField(undefined), {}, "and nothing at all");
+});
+
+test("writing through a live reference reaches the document and keeps its siblings", async () => {
+  /**
+   * The end-to-end shape of the fix: a real volatile section in, one merged field
+   * out, every sibling preserved, and the value readable again afterwards.
+   */
+  const document = { regions: { cn: { enabled: true, enabledModelIds: ["m1"] }, global: { enabled: true } } };
+  const writes = [];
+  const settings = {
+    describe: () => [{ ns: "dsh-connect-workbuddy", value: { ...document, regions: { get: () => document.regions } } }],
+    async mutate(ns, ops) {
+      writes.push(...ops);
+      document.regions = ops[0].value;
+    },
+  };
+  const result = await setUpstreamRegionEnabled({ settings, region: "cn", enabled: false });
+  assert.deepEqual(result, { ok: true, changed: true, previous: true });
+  assert.equal(document.regions.cn.enabled, false);
+  assert.deepEqual(document.regions.cn.enabledModelIds, ["m1"], "the region keeps its model selection");
+  assert.equal(document.regions.global.enabled, true, "and the other region is still there");
+  assert.equal(regionEnabledOf(settings.describe()[0], "cn"), false, "the write is readable back");
 });
 
 test("no upstream row means a named refusal, not a throw", async () => {

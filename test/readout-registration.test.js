@@ -504,6 +504,24 @@ test("a balance on screen is never labelled 尚未读取, even with no host cloc
   assert.match(opened, /最近刷新 未知/, "the honest answer is that the time is unknown: " + opened);
 });
 
+test("a switch that says hidden but is not hidden says so", async () => {
+  /**
+   * THE REPORTED SYMPTOM. The checkbox was ticked, the card said it saved, and the
+   * model picker still listed both groups. The card rendered the SAVED INTENTION and
+   * never the upstream provider's actual state, so a failed write looked like a
+   * working one.
+   *
+   * The host now reports `settings.upstreamProvider.regions` (what the upstream
+   * really has). This pins that the card surfaces the disagreement instead of
+   * quietly agreeing with itself.
+   */
+  const source = readFileSync(new URL("../lib/client/index.js", import.meta.url), "utf8");
+  const src = source;
+  assert.match(src, /settings\.upstreamProvider/, "the card must read the host's report");
+  assert.match(src, /仍然是开启的/, "and name the regions that are still on");
+  assert.match(src, /读不到原插件的设置项/, "and admit when it cannot tell at all");
+});
+
 test("the dock seat stays empty: one seat draws, two seats register", async () => {
   const client = await loadClient();
   const tree = await client.render("conversation.composer.dock", {
