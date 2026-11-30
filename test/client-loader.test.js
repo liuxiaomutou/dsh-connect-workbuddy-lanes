@@ -104,7 +104,7 @@ test("apply registers a settings.section and survives a failing slots service", 
   const ctx = {
     slots: {
       inject(name, fn) {
-        assert.equal(name, "settings.section");
+        // other slots (composer readouts) register too; only the card is asserted here;
         return fn();
       },
       register(spec, component) {
@@ -114,10 +114,12 @@ test("apply registers a settings.section and survives a failing slots service", 
     },
   };
   const dispose = result.apply(ctx);
-  assert.equal(registered.length, 1);
-  assert.equal(registered[0].spec.name, "settings.section");
-  assert.equal(registered[0].spec.id, "dsh-connect-workbuddy-lanes");
-  assert.equal(typeof registered[0].spec.label(), "string");
+  // THREE registrations now: the settings card plus two composer readout slots.
+  // The card is what this test is about, so it is found by name rather than position.
+  const card = registered.find((entry) => entry.spec.name === "settings.section");
+  assert.ok(card !== undefined, "the settings card must be registered: " + registered.map((e) => e.spec.name).join(", "));
+  assert.equal(card.spec.id, "dsh-connect-workbuddy-lanes");
+  assert.equal(typeof card.spec.label(), "string");
   assert.equal(typeof dispose, "function");
 });
 
@@ -167,14 +169,16 @@ test("a host without configForms still registers the card (read-only)", () => {
   evaluateClient((_id, factory) => {
     result = factory(() => fakeReact());
   });
-  let registered = 0;
+  const names = [];
   const ctx = {
     get() { return undefined; },
     slots: {
       inject(_name, fn) { return fn(); },
-      register() { registered += 1; return () => {}; },
+      register(spec) { names.push(spec && spec.name); return () => {}; },
     },
   };
   assert.doesNotThrow(() => result.apply(ctx));
-  assert.equal(registered, 1, "the card must still appear, just without editing");
+  // The card must appear even without configForms (read-only); the composer readouts
+  // register unconditionally alongside it.
+  assert.ok(names.includes("settings.section"), "the card must still appear, just without editing: " + names.join(", "));
 });
