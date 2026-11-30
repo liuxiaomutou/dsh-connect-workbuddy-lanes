@@ -1080,3 +1080,87 @@ test("the settings handler tolerates a missing onClose", () => {
   const body = source.slice(at, at + 2000);
   assert.match(body, /typeof props\.onClose === "function"/, "a missing onClose must not throw");
 });
+
+/**
+ * ONE "保存中…" PER WRITE, AND ONLY BESIDE THE CONTROL THAT CAUSED IT.
+ *
+ * THE BUG THIS PINS. Both "保存中…" lines were rendered unconditionally for any
+ * write: the lane status bar (which sits above the model list, several screens
+ * away from the switch) and the switch's own line. One tick of the checkbox put
+ * the same sentence in two places, so the page looked like two operations were
+ * running and neither looked finished.
+ *
+ * The write also used to hold the status open through the post-save reload, so
+ * "保存中…" stayed on screen long after the value was on disk — the panel read as
+ * stuck. That is pinned separately below.
+ */
+function countOccurrences(text, needle) {
+  return text.split(needle).length - 1;
+}
+
+test("a switch write shows exactly one 保存中…, beside the switch", async () => {
+  const React = makeReact();
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const factory = loadCard(async (url, init) => {
+    const target = String(url);
+    if (target.endsWith("/save")) {
+      await gate;
+      return { ok: true, status: 200, json: async () => ({ ok: true, lanes: JSON.parse(init.body).lanes }) };
+    }
+    return { ok: true, json: async () => (target.includes("/accounts") ? ACCOUNTS : STATUS) };
+  });
+  const result = factory(() => React);
+  const scope = {
+    getSnapshot: () => ({ value: { lanes: [{ id: "pool", provider: "workbuddy-pool", label: "L", region: "cn", mode: "priority", order: ["aaa"], enabled: true }] } }),
+    set: async () => true,
+  };
+  let component;
+  result.apply({ get: () => ({ get: () => scope }), slots: { inject: (_n, fn) => fn(), register: (slot, c) => { if (slot && slot.name === "settings.section") component = c; return () => {}; } } });
+  React.reset();
+  const tree = await React.flush(component, { scope });
+  const checkbox = findAll(tree, (n) => n.type === "input" && n.props.type === "checkbox")[0];
+
+  // Start the write but do NOT await it: we are inspecting the in-flight screen.
+  const pending = checkbox.props.onChange({ target: { checked: true } });
+  const inFlight = await React.flush(component, { scope });
+  const text = renderedText(inFlight);
+  assert.equal(countOccurrences(text, "保存中"), 1, "one write must not announce itself twice: " + text);
+  release();
+  await pending;
+});
+
+test("a completed save stops saying 保存中 even while the reload is still retrying", async () => {
+  // The host tears its plugin down after a profile write, so the reads that follow
+  // 404 for a while. The save has ALREADY landed by then; reporting "保存中…" for
+  // those seconds is false, and it is what made the panel look hung.
+  const React = makeReact();
+  let saveDone = false;
+  const factory = loadCard(async (url, init) => {
+    const target = String(url);
+    if (target.endsWith("/save")) {
+      saveDone = true;
+      return { ok: true, status: 200, json: async () => ({ ok: true, lanes: JSON.parse(init.body).lanes }) };
+    }
+    // Reads after the save hit the re-mount window.
+    if (saveDone) return { ok: false, status: 404, json: async () => ({}) };
+    return { ok: true, json: async () => (target.includes("/accounts") ? ACCOUNTS : STATUS) };
+  });
+  const result = factory(() => React);
+  const scope = {
+    getSnapshot: () => ({ value: { lanes: [{ id: "pool", provider: "workbuddy-pool", label: "L", region: "cn", mode: "priority", order: ["aaa"], enabled: true }] } }),
+    set: async () => true,
+  };
+  let component;
+  result.apply({ get: () => ({ get: () => scope }), slots: { inject: (_n, fn) => fn(), register: (slot, c) => { if (slot && slot.name === "settings.section") component = c; return () => {}; } } });
+  React.reset();
+  const tree = await React.flush(component, { scope });
+  const checkbox = findAll(tree, (n) => n.type === "input" && n.props.type === "checkbox")[0];
+  await checkbox.props.onChange({ target: { checked: true } });
+
+  // The save resolved; let the retrying reload run its first attempts.
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  const settled = await React.flush(component, { scope });
+  const text = renderedText(settled);
+  assert.equal(text.includes("保存中"), false, "a landed save must stop claiming it is saving: " + text);
+});

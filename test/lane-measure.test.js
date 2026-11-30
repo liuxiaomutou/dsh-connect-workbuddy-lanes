@@ -79,3 +79,98 @@ test("the region is part of the file name", async () => {
     assert.equal((await readProbes("global")).size, 0);
   });
 });
+
+/**
+ * ONE MEASUREMENT PER REGION, NOT ONE PER LANE-PER-ROUTE.
+ *
+ * THE BUG THIS PINS. `/status` measured inside every lane and `/accounts` then
+ * measured the same accounts again, so opening the settings panel with five lanes
+ * over four accounts cost 28 balance reads for four numbers. On a phone against a
+ * remote host that delay is the "保存中…" that never finishes.
+ *
+ * The measurement is a property of the ACCOUNT, so it is now a property of the
+ * region and both routes share one round. These tests count calls, because the
+ * failure was purely a call-count failure — every value on screen was correct.
+ */
+const { createMeasurement } = await import("../lib/lane.js");
+
+function countingStore(ids) {
+  return {
+    accounts: async () => ids.map((id) => ({ id, accountName: id })),
+    credentialFor: async (id) => ({ id }),
+  };
+}
+
+test("every lane and both routes share ONE balance round per region", async () => {
+  const ids = ["a", "b", "c", "d"];
+  const reads = [];
+  const measure = createMeasurement({
+    store: countingStore(ids),
+    client: { fetchCredits: async (credential) => { reads.push(credential.id); return { total: 10 }; } },
+    region: "cn",
+    logger: { warn() {} },
+  });
+  // /status: one describe() per lane.
+  await Promise.all(["l1", "l2", "l3", "l4", "l5"].map(() => measure()));
+  // /accounts: the same round, not a second one.
+  await measure();
+  assert.deepEqual(reads.sort(), ids, "four accounts must cost four reads, not twenty-eight");
+});
+
+test("a deliberate refresh still reads the balances again", async () => {
+  let reads = 0;
+  const measure = createMeasurement({
+    store: countingStore(["a"]),
+    client: { fetchCredits: async () => { reads += 1; return { total: 1 }; } },
+    region: "cn",
+    logger: { warn() {} },
+  });
+  await measure();
+  await measure();
+  assert.equal(reads, 1, "a second open inside the window reuses the round");
+  await measure({ refresh: true });
+  assert.equal(reads, 2, "刷新 must never be answered from the cache");
+});
+
+test("one dead balance read blanks one row, and says why", async () => {
+  const measure = createMeasurement({
+    store: countingStore(["good", "bad"]),
+    client: {
+      fetchCredits: async (credential) => {
+        if (credential.id === "bad") throw new Error("upstream refused");
+        return { total: 7 };
+      },
+    },
+    region: "cn",
+    logger: { warn() {} },
+  });
+  const measured = await measure();
+  assert.equal(measured.get("good").credits.total, 7);
+  assert.equal(measured.get("bad").credits, undefined, "a failed read is not a zero balance");
+  assert.match(measured.get("bad").creditError, /upstream refused/, "the reason must survive for the tooltip");
+});
+
+test("the region services expose ONE shared measure to every lane and route", async () => {
+  // The unit above proves the measurement deduplicates. This pins the WIRING: a
+  // lane runtime handed a region's services must use that region's round rather
+  // than falling back to measuring for itself. The fallback exists for test hosts
+  // that build a runtime directly, which is exactly why it can silently regress
+  // the real path if the services stop offering `measure`.
+  const { createLaneRuntime } = await import("../lib/lane.js");
+  const accounts = [{ id: "a", accountName: "a" }, { id: "b", accountName: "b" }];
+  let reads = 0;
+  const runtime = {
+    store: { accounts: async () => accounts, credentialFor: async (id) => ({ id }) },
+    client: { fetchCredits: async () => { reads += 1; return { total: 5 }; } },
+    catalog: { current: () => [] },
+  };
+  const measure = createMeasurement({ ...runtime, region: "cn", logger: { warn() {} } });
+  const api = { workBuddyWebStatus: async () => ({ pool: { accounts: [] } }) };
+  const lanes = ["x", "y", "z"].map((id) => createLaneRuntime({
+    api,
+    spec: { id, provider: "workbuddy-" + id, label: id, region: "cn", mode: "priority", order: ["a", "b"] },
+    runtime: { ...runtime, measure },
+  }));
+  await Promise.all(lanes.map((lane) => lane.describe()));
+  assert.equal(reads, 2, "three lanes over two accounts must cost two reads, not six");
+});

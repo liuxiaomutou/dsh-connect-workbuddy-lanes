@@ -123,3 +123,24 @@ test("hostNameOf keeps an IPv6 literal whole", () => {
   assert.equal(hostNameOf("[::1]"), "::1");
   assert.equal(hostNameOf("localhost:80"), "localhost");
 });
+
+test("?refresh=1 reaches the roster as a request for a fresh round", async () => {
+  // The card's 刷新 button must be able to say "read the balances again". Without
+  // this flag it could only ever show the round /status had just taken, which is
+  // indistinguishable from a refresh button that does nothing.
+  const { createRoutes, ACCOUNTS_PATH } = await import("../lib/routes.js");
+  const calls = [];
+  const handle = createRoutes({
+    describe: async () => ({ ok: true, lanes: [] }),
+    accounts: async (region, options) => { calls.push({ region, refresh: options?.refresh }); return []; },
+    save: async () => ({ ok: true }),
+    refreshModels: async () => [],
+  });
+  for (const url of [ACCOUNTS_PATH + "?region=cn", ACCOUNTS_PATH + "?region=cn&refresh=1"]) {
+    await handle(fakeReq(url), fakeRes());
+  }
+  assert.deepEqual(calls, [
+    { region: "cn", refresh: false },
+    { region: "cn", refresh: true },
+  ]);
+});
