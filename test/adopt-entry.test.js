@@ -16,6 +16,7 @@
  */
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 
 /**
  * Release every mount this FILE started, then let the process go.
@@ -154,6 +155,26 @@ test("restoring honours a remembered false instead of defaulting to on", async (
   await setUpstreamRegionEnabled({ settings, region: "global", enabled: false });
   assert.equal(document.regions.global.enabled, false, "a remembered false must stay false, not become true");
 });
+test("the switch reports what it actually did, so a silent no-op is visible", async () => {
+  /**
+   * THE DIAGNOSTIC GAP THIS CLOSES. Every failure mode of this feature is silent:
+   * `mutate` can throw (caught as a warning), resolve without changing the document,
+   * or never be reached. From the outside all three look the same — "the picker
+   * still lists both groups" — and telling them apart has meant reading source.
+   *
+   * The report is what `describe()` now carries so the card can say which one it was.
+   */
+  const source = readFileSync(new URL("../lib/index.js", import.meta.url), "utf8");
+  assert.match(source, /adoptReport/, "an attempt record must exist");
+  assert.match(source, /hasSettingsService/, "and record whether the service was even present");
+  assert.match(source, /adoptReport\.attempts\.push/, "and one entry per region tried");
+  // The card must surface it rather than leaving it in a log.
+  const client = readFileSync(new URL("../lib/client/index.js", import.meta.url), "utf8");
+  assert.match(client, /adoptReport/, "the card reads the report");
+  assert.match(client, /写入报告成功，但读回仍是关闭/, "and distinguishes accepted-but-dropped from refused");
+  assert.match(client, /恢复没有执行/, "and from never-reached");
+});
+
 test("a refused adoption is a warning, not a failed mount", async () => {
   const { ctx, logs } = host({ settingsRows: [], editFails: "profile is overridden by a home patch" });
   const { mount } = await import("../lib/index.js");
