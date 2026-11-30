@@ -1,5 +1,50 @@
 # Changelog
 
+## 0.21.1
+
+### 修复：图片仍然失败——`ctx.get` 默认是严格读取
+
+**报错**：`pi-ai image input requires the durable attachment service`
+（`UNSUPPORTED_CONTENT`），出现在**已经装了 attachments 服务的宿主**上。
+
+**根因是 Cordis 的读取语义，不是服务缺失。** `ctx.get(name)` 的签名是
+`get(name, strict = true)`：严格模式**只返回 fiber 已经 active 的实现**。而 profile 把
+`attachment-local` 和本插件放在**同一批 patch** 里加载，第一次发图时服务已注册、fiber 还没提交，
+严格读取返回 `undefined`，pi-ai 于是报「服务不存在」。
+
+直接对真实 Cordis 复现过：
+
+```
+同一批挂载     · 默认严格读取 → undefined   ← 报错
+同一批挂载     · 加非严格回退 → 拿到服务   ✓
+provider 先提交 · 两种读法都拿到服务        ✓
+```
+
+所以 0.20.0 的「每次现读」是必要的、但**不充分**——现读同样会撞上这个窗口。
+
+**修法**：抽出 `lib/attachments.js`，严格读取优先（最诚实的答案），失败后用
+`ctx.get(name, false)` 兜底并**记一行日志**（说明是「已注册、未 active」这个状态）。服务真的不存在时
+两种读法都给 `undefined`，仍然按「本宿主不支持图片」处理，不会伪造一个服务把错误推到更深处。
+
+### 顺带修正一处会误导人的注释
+
+`withImageSelection` 里留着一段「没有 attachments 服务就把模型全标纯文本」的说明，但那段守卫在
+0.18.1 已经回退（服务其实一直存在，是当初只 grep 了 profile 目录才误判）。代码里没有守卫、注释却
+还在，会让人以为有保护。现在注释说明真实规则：模态按 `imageModelIds` / `imageDefaultFor` 标记，
+服务状态在每次请求时由 `resolveAttachmentService` 回答。
+
+### 说明：`Hy4 flash` 发图失败是正确行为
+
+它（`hy4flash` / `hy4flash-free`）既不在你的 `imageModelIds` 里，也不在上游的
+`NATIVE_MODALITY_BY_MODEL_ID` 多模态表中。要发图请选 `Hy4`（`hy4std`）、
+`DeepSeek-V4.1-Flash`、`GLM-5.3-Flash`、`Space-Bunny`、`MiniMax-M3.1-Flash`、`Kimi-K3` 之一。
+
+### 测试
+
+新增 5 项，直接打真实 resolver（对着忠实模拟 Cordis 两种读法的桩）：注册但未 active 必须可用、
+active 时只走严格读取、真缺失仍返回 undefined、缺 `readImageRequest` 视为不可用、查询抛错被吞住。
+全套 222 项。
+
 ## 0.21.0
 
 ### 修复：设置页打开慢——一次打开要读 28 次余额
