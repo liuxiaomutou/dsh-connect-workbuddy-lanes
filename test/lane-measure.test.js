@@ -150,6 +150,69 @@ test("one dead balance read blanks one row, and says why", async () => {
   assert.match(measured.get("bad").creditError, /upstream refused/, "the reason must survive for the tooltip");
 });
 
+test("a COLD /status fills the snapshot, and once filled it stays free", async () => {
+  /**
+   * THE LIVE REPORT THIS PINS: "有时候账号状态和积分都没有".
+   *
+   * `/status` is what the composer panel and the 60s chip poll call. It used to
+   * PEEK unconditionally, and only the settings card's `/accounts` measured — so
+   * on a profile where that card was never opened, the panel rendered every credit
+   * as a dash and no account state, forever. The cold allowance is what turns the
+   * first poll into one measurement and every later poll into a free read.
+   */
+  const measure = createMeasurement({
+    store: countingStore(["a", "b"]),
+    client: { fetchCredits: async (credential) => ({ total: credential.id === "a" ? 12 : 34 }) },
+    region: "cn",
+    logger: { warn() {} },
+  });
+  assert.equal(measure.status().ready, false, "nothing measured yet");
+  assert.equal(measure.status().measuredAtMs, undefined);
+
+  const cold = await measure({ peek: true, cold: true });
+  assert.equal(cold.size, 2, "the cold peek must actually read the roster");
+  assert.equal(cold.get("a").credits.total, 12);
+
+  const status = measure.status();
+  assert.equal(status.ready, true, "the snapshot exists after one cold round");
+  assert.equal(typeof status.measuredAtMs, "number", "and it carries the real read time");
+  assert.equal(status.withCredits, 2);
+
+  // A plain peek is still free: this is what the 60s poll relies on.
+  let reads = 0;
+  const spy = createMeasurement({
+    store: countingStore(["a"]),
+    client: { fetchCredits: async () => { reads += 1; return { total: 1 }; } },
+    region: "cn",
+    logger: { warn() {} },
+  });
+  await spy({ peek: true, cold: true });
+  await spy({ peek: true, cold: true });
+  await spy({ peek: true });
+  assert.equal(reads, 1, "only the first cold peek may read; the rest are free");
+});
+
+test("a failed cold attempt is not retried on every poll", async () => {
+  /**
+   * An unreachable vault must not turn the 60s chip timer into a request loop.
+   * The cold allowance is bounded by COLD_RETRY_MS: after one failed attempt the
+   * next peek answers from nothing until that window elapses.
+   */
+  let attempts = 0;
+  const measure = createMeasurement({
+    store: { accounts: async () => { attempts += 1; throw new Error("vault unreadable"); }, credentialFor: async () => undefined },
+    client: { fetchCredits: async () => ({ total: 1 }) },
+    region: "cn",
+    logger: { warn() {} },
+  });
+  await measure({ peek: true, cold: true });
+  const afterFirst = attempts;
+  await measure({ peek: true, cold: true });
+  await measure({ peek: true, cold: true });
+  assert.equal(attempts, afterFirst, "a failed round is not retried inside the window");
+  assert.equal(measure.status().ready, false, "and an empty round is never cached as an answer");
+});
+
 test("the region services expose ONE shared measure to every lane and route", async () => {
   // The unit above proves the measurement deduplicates. This pins the WIRING: a
   // lane runtime handed a region's services must use that region's round rather
@@ -175,19 +238,31 @@ test("the region services expose ONE shared measure to every lane and route", as
     runtime: { ...runtime, measure },
   }));
 
+  /**
+   * A COLD /status MEASURES ONCE, NOT ONCE PER LANE.
+   *
+   * This used to assert `reads === 0` — that opening /status never starts a round.
+   * That invariant is what produced the live report "有时候账号状态和积分都没有":
+   * nothing but the settings card ever measured, so the composer panel (which only
+   * ever calls /status) rendered every credit as "—" and every account without a
+   * state line until the user happened to open that card.
+   *
+   * The contract that replaces it is narrower and still cheap: the FIRST /status
+   * on a region with no snapshot takes one round, and every lane shares it.
+   */
   await Promise.all(lanes.map((lane) => lane.describe()));
-  assert.equal(reads, 0, "opening /status must not start a balance round");
+  assert.equal(reads, 2, "a cold /status measures ONE round for two accounts, however many lanes exist");
 
-  // The card's roster read (or an explicit refresh) is what pays for the round.
-  await measure({ refresh: true });
-  assert.equal(reads, 2, "one round for two accounts, however many lanes exist");
-
-  // And the lanes now render from that round without reading anything new.
+  // Once a snapshot exists, a poll is free — that is what the 60s chip timer relies on.
   await Promise.all(lanes.map((lane) => lane.describe()));
   assert.equal(reads, 2, "a peeked round is reused, not re-read");
+
+  // The card's roster read (or an explicit refresh) still owns a fresh round.
+  await measure({ refresh: true });
+  assert.equal(reads, 4, "刷新 must never be answered from the cache");
 });
 
-test("describe() FORWARDS the peek flag instead of silently measuring", async () => {
+test("describe() asks for a peek WITH the cold allowance, not a blind round", async () => {
   // THE BUG THIS PINS. The lane runtime wraps the region measurement in a private
   // `measure()` — and that wrapper used to call `runtime.measure()` with NO
   // arguments. `createMeasurement` therefore never saw `peek`, answered with a
@@ -215,7 +290,8 @@ test("describe() FORWARDS the peek flag instead of silently measuring", async ()
 
   await lane.describe();
   assert.equal(seen.length, 1, "describe must consult the measurement exactly once");
-  assert.equal(seen[0].peek, true, "an ordinary /status must PEEK, never start a round");
+  assert.equal(seen[0].peek, true, "an ordinary /status must PEEK, never re-measure an existing snapshot");
+  assert.equal(seen[0].cold, true, "…but a region with NO snapshot must be allowed to take the first round");
 
   await lane.describe({ refresh: true });
   assert.equal(seen[1].peek, false, "an explicit refresh must be allowed to re-measure");

@@ -29,6 +29,13 @@ const STATUS = {
     {
       id: "lane-1", provider: "workbuddy-lane-1", label: "WorkBuddy · 刘剑晓", region: "cn",
       wouldServe: "aaa",
+      /**
+       * THE HOST'S OWN SNAPSHOT TIME. /status carries it (lane.js `diagnostics`), and
+       * the panel's footer prints it instead of the browser clock. A fixture without
+       * it describes "never measured", which is a different screen — pinned by its own
+       * test below.
+       */
+      diagnostics: { measured: 2, ready: true, accounts: 2, withCredits: 2, measuredAtMs: Date.now() },
       ranked: [
         { accountId: "aaa", accountName: "刘剑晓", credits: 5194.4 },
         { accountId: "bbb", accountName: "刘小木", credits: { total: 1855.9 }, excludedBy: "rate-limited", probe: { outcome: "rate-limited", atMs: 1, retryAtMs: Date.now() + 3600000 } },
@@ -280,6 +287,221 @@ test("the opening panel lists every account with its state", async () => {
   assert.match(text, /当前选用/, "the serving account is marked: " + text);
   assert.match(text, /被限流/, "an excluded account says why: " + text);
   assert.match(text, /最近刷新/, "the footer carries the refresh clock: " + text);
+});
+
+test("a never-measured region says so instead of printing a fake refresh time", async () => {
+  /**
+   * THE LIVE REPORT THIS PINS. "有时候账号状态和积分都没有": a region with no balance
+   * snapshot renders every credit as a dash and every account without a state line.
+   * The old footer printed the BROWSER's clock, so that screen also claimed
+   * "最近刷新 14:24" — the one sentence that made an empty snapshot look like a
+   * rendering bug rather than "nothing has been read yet".
+   */
+  const source = readFileSync(new URL("../lib/client/index.js", import.meta.url), "utf8");
+  const bare = {
+    lanes: [{
+      id: "lane-1", provider: "workbuddy-lane-1", label: "WorkBuddy · 刘剑晓", region: "cn",
+      wouldServe: "aaa",
+      ranked: [{ accountId: "aaa", accountName: "刘剑晓" }],
+    }],
+  };
+  const sandbox = {
+    window: { __ModuleLoader__: { load({ factory }) { sandbox.factory = factory; } } },
+    console, setTimeout, clearTimeout, setInterval, clearInterval,
+    Promise, Object, Array, Error, String, JSON, Number, Date, Math, Set, Map, Intl,
+    fetch: async () => ({ ok: true, json: async () => bare }),
+  };
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(source, sandbox);
+
+  const state = {};
+  let cursor = 0;
+  let effectCursor = 0;
+  const components = {};
+  const React = {
+    createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+    useState(initial) {
+      const i = cursor++;
+      if (!(i in state)) state[i] = typeof initial === "function" ? initial() : initial;
+      return [state[i], (next) => { state[i] = typeof next === "function" ? next(state[i]) : next; }];
+    },
+    useEffect(fn) {
+      const key = "effect-" + effectCursor++;
+      if (!(key in state)) { state[key] = 1; setTimeout(() => { try { fn(); } catch {} }, 0); }
+    },
+    useCallback: (fn) => fn,
+    useRef: (value) => ({ current: value }),
+  };
+  sandbox.factory(() => React).apply({
+    get: () => undefined,
+    slots: {
+      inject(_name, fn) { return fn(); },
+      register(spec, component) { components[spec.name] = component; return () => {}; },
+    },
+  });
+
+  components["conversation.input.right"]({ position: "composer" });
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  cursor = 0;
+  const inner = components["conversation.input.right"]({ position: "composer" }).type;
+  cursor = 0;
+  inner({ position: "composer" });
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  cursor = 0;
+  const tree = inner({ position: "composer" });
+  const chip = nodesOf(tree).find((node) => node.props && node.props.className === "wbl-trigger");
+  chip.props.onClick();
+  cursor = 0;
+  const opened = textOf(inner({ position: "composer" }));
+  assert.equal(opened.includes("最近刷新"), false, "a browser clock is not a refresh: " + opened);
+  assert.match(opened, /尚未读取/, "it must say nothing has been read yet: " + opened);
+  assert.match(opened, /还没有余额快照/, "and explain why every cell is a dash: " + opened);
+});
+
+test("the 刷新 button actually asks the host to re-read the balances", async () => {
+  /**
+   * THE BUG THIS PINS. /status answers from the host's last snapshot — it does not
+   * measure on an ordinary call. The panel's 刷新 button called the very same
+   * reader with no flag, so pressing it re-read the snapshot it was meant to
+   * replace. On a region that had never measured, that made the button do nothing
+   * at all: the screen stayed empty through every press.
+   *
+   * The assertion is on the URL, because the flag is the entire difference between
+   * "refresh" and "re-render".
+   */
+  const urls = [];
+  const source = readFileSync(new URL("../lib/client/index.js", import.meta.url), "utf8");
+  const sandbox = {
+    window: { __ModuleLoader__: { load({ factory }) { sandbox.factory = factory; } } },
+    console, setTimeout, clearTimeout, setInterval, clearInterval,
+    Promise, Object, Array, Error, String, JSON, Number, Date, Math, Set, Map, Intl,
+    fetch: async (url) => { urls.push(String(url)); return { ok: true, json: async () => STATUS }; },
+  };
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(source, sandbox);
+
+  const state = {};
+  let cursor = 0;
+  let effectCursor = 0;
+  const components = {};
+  const React = {
+    createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+    useState(initial) {
+      const i = cursor++;
+      if (!(i in state)) state[i] = typeof initial === "function" ? initial() : initial;
+      return [state[i], (next) => { state[i] = typeof next === "function" ? next(state[i]) : next; }];
+    },
+    useEffect(fn) {
+      const key = "effect-" + effectCursor++;
+      if (!(key in state)) { state[key] = 1; setTimeout(() => { try { fn(); } catch {} }, 0); }
+    },
+    useCallback: (fn) => fn,
+    useRef: (value) => ({ current: value }),
+  };
+  sandbox.factory(() => React).apply({
+    get: () => undefined,
+    slots: {
+      inject(_name, fn) { return fn(); },
+      register(spec, component) { components[spec.name] = component; return () => {}; },
+    },
+  });
+
+  const props = { position: "composer", useProjection: () => ({ next: { provider: "workbuddy-lane-1" } }) };
+  components["conversation.input.right"](props);
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  cursor = 0;
+  const inner = components["conversation.input.right"](props).type;
+  cursor = 0;
+  inner(props);
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  cursor = 0;
+  let tree = inner(props);
+  const chip = nodesOf(tree).find((node) => node.props && node.props.className === "wbl-trigger");
+  chip.props.onClick();
+  cursor = 0;
+  tree = inner(props);
+
+  urls.length = 0;
+  const refreshBtn = nodesOf(tree).find((node) => node.props && node.props.className === "wbl-head-btn");
+  assert.ok(refreshBtn !== undefined, "the panel carries a 刷新 control");
+  refreshBtn.props.onClick();
+  assert.equal(urls.length, 1, "one re-read per press");
+  assert.match(urls[0], /\?refresh=1$/, "the press must ask for a NEW round, got: " + urls[0]);
+});
+
+test("a balance on screen is never labelled 尚未读取, even with no host clock", async () => {
+  /**
+   * THE FOOTER MUST NOT CONTRADICT THE TABLE.
+   *
+   * An older host (or a lane document built before `diagnostics.measuredAtMs`
+   * existed) reports numbers but no read time. Printing "尚未读取积分" above four
+   * visible balances would be the same class of lie as the browser clock was — so
+   * the fallback has to admit the time is unknown instead of claiming nothing was
+   * read.
+   */
+  const source = readFileSync(new URL("../lib/client/index.js", import.meta.url), "utf8");
+  const noClock = {
+    lanes: [{
+      id: "lane-1", provider: "workbuddy-lane-1", label: "WorkBuddy · 刘剑晓", region: "cn",
+      wouldServe: "aaa",
+      ranked: [{ accountId: "aaa", accountName: "刘剑晓", credits: 5194.4 }],
+    }],
+  };
+  const sandbox = {
+    window: { __ModuleLoader__: { load({ factory }) { sandbox.factory = factory; } } },
+    console, setTimeout, clearTimeout, setInterval, clearInterval,
+    Promise, Object, Array, Error, String, JSON, Number, Date, Math, Set, Map, Intl,
+    fetch: async () => ({ ok: true, json: async () => noClock }),
+  };
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(source, sandbox);
+
+  const state = {};
+  let cursor = 0;
+  let effectCursor = 0;
+  const components = {};
+  const React = {
+    createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
+    useState(initial) {
+      const i = cursor++;
+      if (!(i in state)) state[i] = typeof initial === "function" ? initial() : initial;
+      return [state[i], (next) => { state[i] = typeof next === "function" ? next(state[i]) : next; }];
+    },
+    useEffect(fn) {
+      const key = "effect-" + effectCursor++;
+      if (!(key in state)) { state[key] = 1; setTimeout(() => { try { fn(); } catch {} }, 0); }
+    },
+    useCallback: (fn) => fn,
+    useRef: (value) => ({ current: value }),
+  };
+  sandbox.factory(() => React).apply({
+    get: () => undefined,
+    slots: {
+      inject(_name, fn) { return fn(); },
+      register(spec, component) { components[spec.name] = component; return () => {}; },
+    },
+  });
+
+  const props = { position: "composer", useProjection: () => ({ next: { provider: "workbuddy-lane-1" } }) };
+  components["conversation.input.right"](props);
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  cursor = 0;
+  const inner = components["conversation.input.right"](props).type;
+  cursor = 0;
+  inner(props);
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  cursor = 0;
+  let tree = inner(props);
+  const chip = nodesOf(tree).find((node) => node.props && node.props.className === "wbl-trigger");
+  chip.props.onClick();
+  cursor = 0;
+  const opened = textOf(inner(props));
+  assert.match(opened, /5,194/, "the balance is on screen: " + opened);
+  assert.equal(opened.includes("尚未读取积分"), false, "so it must not claim nothing was read: " + opened);
+  assert.match(opened, /最近刷新 未知/, "the honest answer is that the time is unknown: " + opened);
 });
 
 test("the dock seat stays empty: one seat draws, two seats register", async () => {

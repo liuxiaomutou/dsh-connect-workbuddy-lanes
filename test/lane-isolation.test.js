@@ -52,6 +52,71 @@ test("a lane whose roster read fails is reported, not silently dropped", async (
   assert.ok(Array.isArray(doc.laneErrors), "laneErrors must always be an array");
 });
 
+test("diagnostics carry the region snapshot time THROUGH the private forwarder", async () => {
+  /**
+   * THE BUG THIS PINS. `measure()` inside a lane is a private forwarder, so the
+   * `status()` method hung off `createMeasurement`'s return value does not travel
+   * with it: `measure.status` is undefined. The diagnostics read it directly, the
+   * throw was not there, and the footer silently fell back to "尚未读取" even when a
+   * snapshot existed — the mirror image of the bug the footer was built to fix.
+   *
+   * So the assertion is on the FORWARDER: a region snapshot that has measured must
+   * reach the lane document with its time, not as "never measured".
+   */
+  const { createLaneRuntime, createMeasurement } = await import("../lib/lane.js");
+  const accounts = [{ id: "aaa", accountName: "刘小木" }];
+  const runtime = {
+    store: { accounts: async () => accounts, credentialFor: async (id) => ({ id }) },
+    client: { fetchCredits: async () => ({ total: 42 }) },
+    catalog: { current: () => [] },
+  };
+  const measure = createMeasurement({ ...runtime, region: "cn", logger: { warn() {} } });
+  await measure({ refresh: true });
+  assert.equal(measure.status().ready, true, "the region snapshot exists");
+
+  const api = { workBuddyWebStatus: async () => ({ pool: { accounts: [{ accountId: "aaa", accountName: "刘小木", credits: 42 }] } }) };
+  const lane = createLaneRuntime({
+    api,
+    spec: { id: "x", provider: "workbuddy-x", label: "x", region: "cn", mode: "priority", order: ["aaa"] },
+    runtime: { ...runtime, measure },
+  });
+  const doc = await lane.describe();
+  assert.equal(doc.diagnostics.ready, true, "the lane must see the region snapshot: " + JSON.stringify(doc.diagnostics));
+  assert.equal(typeof doc.diagnostics.measuredAtMs, "number", "and its real read time");
+  assert.equal(doc.diagnostics.withCredits, 1);
+});
+
+test("a refused balance read reaches the panel as a reason, not a bare dash", async () => {
+  /**
+   * THE PANEL CANNOT TELL THREE STATES APART FROM A DASH ALONE: never measured, the
+   * upstream refused the read, and a response with no total. Only the first is fixed
+   * by pressing 刷新, so the reason has to travel on the row itself — /status used to
+   * drop it, keeping it only on /accounts (the settings card), which the composer
+   * panel never calls.
+   */
+  const { createLaneRuntime } = await import("../lib/lane.js");
+  const runtime = {
+    store: {
+      accounts: async () => [{ id: "aaa", accountName: "刘小木" }],
+      credentialFor: async (id) => ({ id }),
+    },
+    client: { fetchCredits: async () => { throw new Error("upstream refused the balance read"); } },
+    catalog: { current: () => [] },
+  };
+  const api = {
+    workBuddyWebStatus: async () => ({ pool: { accounts: [{ accountId: "aaa", accountName: "刘小木" }] } }),
+  };
+  const lane = createLaneRuntime({
+    api,
+    spec: { id: "x", provider: "workbuddy-x", label: "x", region: "cn", mode: "priority", order: ["aaa"] },
+    runtime,
+  });
+  const doc = await lane.describe();
+  const row = doc.ranked.find((entry) => entry.accountId === "aaa");
+  assert.equal(row.credits, undefined, "a failed read is not a zero balance");
+  assert.match(row.creditError, /refused/, "the reason must be on the ranked row: " + JSON.stringify(row));
+});
+
 test("describe() reports the display name for every ranked row", async () => {
   const ctx = {
     logger: { info() {}, warn() {}, error() {} },
