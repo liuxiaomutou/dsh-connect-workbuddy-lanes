@@ -84,34 +84,3 @@ test("an explicit empty selection means NO image models, not 'the default'", asy
   const withImages = models.filter((model) => (model.inputModalities ?? []).includes("image"));
   assert.deepEqual(withImages, [], "no model may claim image support");
 });
-
-test("without a usable attachments service every model is text-only", async () => {
-  // A model that claims image support the host cannot carry produces
-  // UNSUPPORTED_CONTENT after the user has already attached a file. Reporting
-  // text-only is the honest answer: the capability is absent on this host.
-  const settings = {
-    describe: () => [{
-      ns: "dsh-connect-workbuddy",
-      value: { regions: { cn: { imageModelIds: ["glm-5.3"], imageSelectionExplicit: true } } },
-    }],
-    async mutate() {},
-  };
-  const captured = {};
-  const ctx = {
-    logger: { info() {}, warn() {}, error() {} },
-    llm: {
-      registerAdapter(providers, adapter) { captured.providers = providers; captured.adapter = adapter; return () => {}; },
-      registerConfigurableProviders: () => () => {},
-    },
-    settings,
-    webServer: { register: () => () => {} },
-    get: (key) => (key === "settings" ? settings : undefined),
-    effect: () => () => {},
-  };
-  const api = await mount(ctx, { lanes: [{ id: "pool", region: "cn", mode: "priority", order: [] }] });
-  await new Promise((resolve) => setTimeout(resolve, 1500));
-  const models = await captured.adapter.listModels(captured.providers[0]);
-  await api.dispose();
-  const withImages = models.filter((model) => (model.inputModalities ?? []).includes("image"));
-  assert.deepEqual(withImages, [], "no model may claim image support without the attachments service");
-});

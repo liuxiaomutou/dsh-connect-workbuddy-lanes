@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.18.1
+
+### 撤销 0.18.0 里的「无 attachments 服务就全标纯文本」
+
+**那个判断是错的，而且是我查证方法出错导致的。**
+
+0.18.0 说「这个宿主没有 attachments 服务，原插件也发不了图片」。实际是我只在 profile 的
+`node_modules` 里 `grep`，而提供该服务的包在宿主的安装目录里：
+
+```
+/app/node_modules/@deepseek-ai/dsh-attachment        super(ctx, "attachments")   ← 注册服务
+/app/node_modules/@deepseek-ai/dsh-attachment-local  readImageRequest(...)       ← 真实实现
+```
+
+所以服务是存在的，图片能力一直可用。0.18.0 的抑制逻辑会在真机上把所有模型标成纯文本，
+**把能用的功能关掉**——比原来的 bug 更糟。
+
+现在恢复：只要 `ctx.get("attachments")` 拿到的对象带 `readImageRequest`，就按上游的
+`imageModelIds` / `imageDefaultFor` 规则标记模态。
+
+### 保留的部分
+
+- 红点改为只认 `excludedBy`（与设置页「可用」一致）
+- 浮层改为不透明实色
+
+### 教训
+
+`grep` 的范围本身就是结论的一部分。只扫一个目录就断言「整个安装里没有」，是把「我没搜到」
+当成了「不存在」。
 ## 0.18.0
 
 ### 修复：红点与设置页「可用」矛盾
