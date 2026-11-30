@@ -287,6 +287,7 @@ function mountCard(React, scopeOverride) {
   return { component, scope, result };
 }
 
+
 test("the card renders the saved order as editable rows", async () => {
   const React = makeReact();
   const { component, scope } = mountCard(React);
@@ -1052,4 +1053,30 @@ test("a failed switch write puts the checkbox back", async () => {
   const after = findAll(tree, (n) => n.type === "input" && n.props.type === "checkbox")[0];
   assert.equal(after.props.checked, false, "a failed write must not leave the box ticked");
   assert.match(renderedText(tree), /保存失败/, "and it must say why");
+});
+
+/**
+ * The panel must dismiss itself when an action navigates away.
+ *
+ * ASSERTED ON SOURCE because the panel is a closure inside this module with no
+ * export. What matters is the ORDER — `onClose` before `onOpenSettings` — and that
+ * is a property of the handler body, not of the rendered tree.
+ */
+test("the settings button closes the panel before opening settings", () => {
+  const source = readFileSync(new URL("../lib/client/index.js", import.meta.url), "utf8");
+  const at = source.indexOf('title: "打开 WorkBuddy Lanes 设置');
+  assert.notEqual(at, -1, "the settings button must exist");
+  const body = source.slice(at, at + 2000);
+  const closeCall = body.indexOf("props.onClose()");
+  const openCall = body.indexOf("props.onOpenSettings(event)");
+  assert.notEqual(closeCall, -1, "the handler must close the panel");
+  assert.notEqual(openCall, -1, "the handler must still open settings");
+  assert.ok(closeCall < openCall, "close must happen before settings opens");
+});
+
+test("the settings handler tolerates a missing onClose", () => {
+  const source = readFileSync(new URL("../lib/client/index.js", import.meta.url), "utf8");
+  const at = source.indexOf('title: "打开 WorkBuddy Lanes 设置');
+  const body = source.slice(at, at + 2000);
+  assert.match(body, /typeof props\.onClose === "function"/, "a missing onClose must not throw");
 });
