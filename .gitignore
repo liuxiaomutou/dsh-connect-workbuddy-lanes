@@ -5,3 +5,6 @@ node_modules/
 # credential-store layout, so it is not published. The canonical repository
 # address is the one in README.
 scripts/push.sh
+
+# Local test dependency link (points at the profile's node_modules).
+/node_modules

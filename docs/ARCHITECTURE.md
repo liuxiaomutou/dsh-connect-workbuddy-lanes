@@ -91,7 +91,7 @@ imageModelIds  offModelIds  contextBudgets  pool
      → publish: registerAdapter([provider]) + registerConfigurableProviders
 
 请求 → shim 调 prepareAccount
-     → laneMembers()：读共享 store 的账号 + 本 lane 的 order
+     → laneMembers()：读共享 store 的账号，按本 lane 的 order **筛出成员**
      → rankLane()：调原插件 rankPool（fast 模式，0.075ms，不走网络）
      → chooseAccount(ranked, mode, state)
      → store.setRotatedAccount(选中账号)   ← 运行时覆盖，不写设置
@@ -143,7 +143,7 @@ chooseAccount(ranked, "manual", { pinned: "限流号" }) === undefined
 
 | 层 | 方式 | 数量 |
 |---|---|---|
-| `chooseAccount` / `orderWithPin` | 纯函数，无依赖 | 14 |
+| `chooseAccount` / `orderWithPin` | 纯函数，无依赖 | 15 |
 | `normalizeSettings` | 纯函数，逐条降级路径 | 15 |
 | `createRoutes` / 回环校验 | 假 req/res | 12 |
 | `loadUpstream` | 注入假 namespace 测缺导出 | 6 |

@@ -32,14 +32,17 @@
 
       # 固定 lane：给定时任务用，永远花同一个号；
       # 该号不可用时报错不换号（预算可控）
+      # order 自己写进清单才更稳（下面只列固定号）：空 order = 不限制，全部账号都是成员
       - id: fixed
         label: WorkBuddy · 固定号
         region: cn
         mode: manual
         pinned: <account-id-4>
-        order: []
+        order:
+          - <account-id-4>
 
       # 停用的 lane 保留配置，但从模型选择器消失
+      # 注意 order 是成员清单：留空 = 全部账号参与，写上就只保留列出的账号
       - id: night
         label: WorkBuddy · 夜间
         region: cn

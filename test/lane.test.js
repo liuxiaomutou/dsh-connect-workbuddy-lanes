@@ -57,17 +57,28 @@ test("orderWithPin forces the pin to the front", () => {
 
 test("orderWithPin keeps the saved order for non-manual modes", () => {
   const spec = { mode: "priority", pinned: "c", order: ["b", "a"] };
-  assert.deepEqual(orderWithPin(spec, ["a", "b", "c"]), ["b", "a", "c"]);
+  const available = ["a", "b"];
+  assert.deepEqual(orderWithPin(spec, available), ["b", "a"], "the pin does not join a priority lane");
 });
 
-test("orderWithPin appends accounts the order never mentioned", () => {
+test("orderWithPin treats the order as the MEMBER LIST, not a preference", () => {
   const spec = { mode: "priority", order: ["b"] };
-  assert.deepEqual(orderWithPin(spec, ["a", "b", "c"]), ["b", "a", "c"]);
+  assert.deepEqual(
+    orderWithPin(spec, ["a", "b", "c"]),
+    ["b"],
+    "an account the user did not tick must not be able to serve",
+  );
+});
+
+test("orderWithPin reads an empty order as 'not restricted yet', never as 'nobody'", () => {
+  for (const mode of ["priority", "round-robin", "manual"]) {
+    assert.deepEqual(orderWithPin({ mode, order: [] }, ["a", "b"]), ["a", "b"], `empty order keeps every account (${mode})`);
+  }
 });
 
 test("orderWithPin drops ids that no longer exist locally", () => {
   const spec = { mode: "priority", order: ["gone", "b"] };
-  assert.deepEqual(orderWithPin(spec, ["a", "b"]), ["b", "a"]);
+  assert.deepEqual(orderWithPin(spec, ["a", "b"]), ["b"], "a stale id does not resurrect the other accounts");
 });
 
 test("orderWithPin does not duplicate a pinned id already in the order", () => {
