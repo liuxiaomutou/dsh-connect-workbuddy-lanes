@@ -1,5 +1,69 @@
 # Changelog
 
+## 0.22.7
+
+### 修复：Hy4 flash 收不了图 —— `regions` 是 volatile 字段，四个读者还在按普通对象读它
+
+现象：上游卡片里明明勾了「支持图片」，这个模型在 lanes 里依然拒绝图片。同一个 bug 还让另外
+三件事静默失效：lanes 不显示上下文窗口、picker 里冒出用户没勾的模型、上游选的思考档位到不了请求。
+
+**根因只有一个：`regions` 是 volatile 设置字段，宿主交给你的不是数据，是 `{ get(): T }`。**
+
+```js
+row.value.regions[region]            // ← 对 volatile 形状永远是 undefined
+row.value.regions.get()[region]      // ← 真正的读法
+```
+
+`unwrapRegionsField` 早就为这个写过，`regionEnabledOf` 也一直在用；但它的四个兄弟读者没有，
+各自复制了 `ctx.get("settings") → describe() → row.value.regions[region]` 这段形状判断：
+
+| 读者 | 读不到时的默认值 | 用户看到的结果 |
+|---|---|---|
+| `upstreamImageModelIds` | `[]` | hy4flash-free 拒绝图片（**本次报的问题**） |
+| `upstreamContextBudgets` | `{}` | lanes 不显示上下文窗口 |
+| `upstreamEnabledModelIds` | `[]` | 未勾选的模型出现在 picker 里 |
+| `defaultThinkingEfforts` | `{}` | 上游选的档位不生效 |
+
+**修法：抽出 `upstreamRegionSlot(ctx, region)`，一处读、四处委托。** 每个读者自带的 try/catch
+和重复的 settings 探测一起删掉——冗余本身就是这个 bug 的成因（同一段形状判断抄四遍，改一处
+不会同步另外三处）。
+
+**关键细节：服务不可用时返回 `undefined`，不是 `{}`。**
+
+```js
+if (settings === undefined || typeof settings.describe !== "function") return undefined; // 竞态，降级
+return slot !== null && typeof slot === "object" ? slot : {};                            // 真实答案，含空
+```
+
+「宿主还没有 settings 服务」是挂载顺序竞态，必须降级；「服务在、这个 region 的槽位是空的」是
+用户的真实选择，必须尊重。把两者塌缩成 `{}`，正是「看起来空的勾选」被当成「用户没选，套用默认」
+的原因——而这条路径正是本 bug 的入口。
+
+### 顺带：静态 fallback 目录也过 `applySelection`
+
+`seedFallback` 以前只补图片标记，成员筛选留给「实时目录到达时」。但 fallback 是**网关的完整
+清单**，而实时目录可能永远不到（离线、冷启动、网关过期）。于是那条路径会广告用户没勾的模型——
+同一个账号在 picker 里出现两种答案，选额外的那个还会花掉用户已经关掉的额度。
+
+现在 fallback 和实时目录走**同一条** `applySelection`（上游自己的 `deriveCatalog` + 图片标记）。
+「这个账号有哪些模型」只有一条规则，与网络是否应答无关。
+
+### 测试：`test/volatile-region-readers.test.js`（新增，3 项）
+
+为什么原来 254 项测试一个都没抓到：**它们全部把 `regions` 当普通对象传入**
+（`test/model-selection.test.js:21`、`test/image-capability.test.js:27`、
+`test/lane-capabilities.test.js:23`），那是字段变 volatile 之前才存在的形状。生产里真正跑的
+那条读法，从来没被测过。新文件按宿主的真实行为挂载（`regions: { get: () => ({ cn: slot }) }`），
+一次钉住四个答案：
+
+- 目录里不含未勾选的 id；`hy4flash-free` 的 `inputModalities` 含 `"image"`；`glm-5.4` 不含；
+- `image.context.contextWindow === 424242`（静态 roster 该模型是 960000，预算作上限 `Math.min`
+  保留 424242——这条同时验证预算确实从 volatile 字段读到了）；
+- 无 settings 服务时仍能挂载、`defaultEffort` 不抛、`listModels` 可读（降级分支）。
+
+全套 257 项通过（本机 17 项因未安装 `@earendil-works/pi-ai` 等 peer 依赖无法运行，改动前后
+失败集合逐条一致）。`/tmp/lane3` 里 peer 齐全的副本跑出 257/257。
+
 ## 0.22.6
 
 ### 修复：「没勾选的账号」出现在积分浮层里
