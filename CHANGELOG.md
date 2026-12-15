@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.22.8
+
+### 兼容 DSH 0.3.0-rc.2
+
+- `engines.dsh` 从继承 peer 改为显式声明 `>=0.1.7-rc.1 <0.4.0-0`，放开 0.3.x。
+- `peerDependencies["@deepseek-ai/dsh-llm"]` 上限同步放宽到 `<0.4.0-0`。
+- 客户端注入项 `@deepseek-ai/dsh-client-ui-locale` 在 0.3 中已改名为
+  `@deepseek-ai/dsh-client-locale`，同步更新。
+
 ## 0.22.7
 
 ### 修复：Hy4 flash 收不了图 —— `regions` 是 volatile 字段，四个读者还在按普通对象读它
