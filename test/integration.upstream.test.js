@@ -73,3 +73,29 @@ test("round-robin stays inside the usable set", { skip }, async () => {
   const picks = [0, 1, 2, 3].map((cursor) => chooseAccount(ranked, "round-robin", { cursor }));
   assert.deepEqual(picks, ["a", "c", "a", "c"]);
 });
+
+test("an expired read-only credential is excluded by the upstream ranking", { skip }, async () => {
+  // Regression: the lane projection used to drop `credentialOwner`, so the
+  // upstream's `credential-expired` rule could never fire inside a lane even
+  // though the upstream card showed the same account as unusable.
+  const { WorkBuddyCredentialStore, workbuddyAccountId } = api;
+  const store = new WorkBuddyCredentialStore({ region: "cn" });
+  const rows = await store.readAll();
+  if (rows.length < 1) return;
+  const id = workbuddyAccountId(rows[0]);
+  const ranked = await rankLane(api, {
+    store,
+    region: "cn",
+    order: [id],
+    members: [{
+      accountId: id,
+      accountName: "expired-readonly",
+      credentialOwner: "desktop",
+      tokenExpiresAtMs: Date.now() - 1_000,
+    }],
+    currentAccountId: undefined,
+  });
+  const row = ranked.find((entry) => entry.accountId === id);
+  assert.ok(row !== undefined, "the account must appear in the ranking");
+  assert.equal(row.excludedBy, "credential-expired", "an expired read-only login must not serve: " + JSON.stringify(row));
+});

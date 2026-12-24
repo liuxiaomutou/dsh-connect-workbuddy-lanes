@@ -518,3 +518,95 @@ test("describe() asks for a peek WITH the cold allowance, not a blind round", as
   await lane.describe({ refresh: true });
   assert.equal(seen[1].peek, false, "an explicit refresh must be allowed to re-measure");
 });
+
+test("the newer verdict wins between the in-memory snapshot and the shared probe file", async () => {
+  // The snapshot is filled by a card poll and peeked indefinitely, while the
+  // upstream plugin keeps writing the same file on every request. Letting the
+  // snapshot win unconditionally meant a lane kept billing an account that the
+  // upstream had already recorded as failed after the poll.
+  const { createLaneRuntime } = await import("../lib/lane.js");
+  await withHome(undefined, async (home) => {
+    const now = Date.now();
+    await writeFile(join(home, ".workbuddy-pool.cn.json"), JSON.stringify({
+      version: 1,
+      probes: {
+        aaa: { outcome: "failed", atMs: now, message: "401 after the poll" },
+        bbb: { outcome: "failed", atMs: now - 60_000, message: "old failure" },
+      },
+    }));
+    let seen = [];
+    const api = {
+      workBuddyWebStatus: async (deps) => {
+        seen = await deps.pool.localMembers();
+        return { pool: { accounts: [] } };
+      },
+    };
+    const runtime = {
+      store: {
+        accounts: async () => [
+          { id: "aaa", accountName: "A" },
+          { id: "bbb", accountName: "B" },
+        ],
+        credentialFor: async (id) => ({ id }),
+      },
+      client: { fetchCredits: async () => ({ total: 1 }) },
+      catalog: { current: () => [] },
+    };
+    const lane = createLaneRuntime({
+      api,
+      spec: { id: "x", provider: "workbuddy-x", label: "x", region: "cn", mode: "priority", order: ["aaa", "bbb"] },
+      runtime,
+    });
+    lane.seed(new Map([
+      ["aaa", { probe: { outcome: "ok", atMs: now - 60_000 } }],
+      ["bbb", { probe: { outcome: "ok", atMs: now } }],
+    ]));
+
+    await lane.prepareAccount();
+    const aaa = seen.find((row) => row.account?.id === "aaa");
+    const bbb = seen.find((row) => row.account?.id === "bbb");
+    assert.equal(aaa?.probe?.outcome, "failed", "the newer file verdict must beat the older snapshot");
+    assert.equal(bbb?.probe?.outcome, "ok", "…and the newer snapshot must beat an older file verdict");
+  });
+});
+
+test("credentialOwner and enterprise travel into the upstream member", async () => {
+  // poolExclusionOf can only apply the expired read-only credential rule when
+  // the owner reaches it. Dropping the field in the lane projection made every
+  // expired desktop/import login look usable to a lane.
+  const { createLaneRuntime } = await import("../lib/lane.js");
+  await withHome(undefined, async () => {
+    let seen = [];
+    const api = {
+      workBuddyWebStatus: async (deps) => {
+        seen = await deps.pool.localMembers();
+        return { pool: { accounts: [] } };
+      },
+    };
+    const runtime = {
+      store: {
+        accounts: async () => [{
+          id: "aaa",
+          accountName: "A",
+          credentialOwner: "desktop",
+          tokenExpiresAtMs: 1,
+          enterprise: true,
+        }],
+        credentialFor: async (id) => ({ id }),
+      },
+      client: { fetchCredits: async () => ({ total: 1 }) },
+      catalog: { current: () => [] },
+    };
+    const lane = createLaneRuntime({
+      api,
+      spec: { id: "x", provider: "workbuddy-x", label: "x", region: "cn", mode: "priority", order: ["aaa"] },
+      runtime,
+    });
+
+    await lane.prepareAccount();
+    const aaa = seen.find((row) => row.account?.id === "aaa");
+    assert.equal(aaa?.account?.credentialOwner, "desktop", "the upstream needs the owner to apply validity rules");
+    assert.equal(aaa?.account?.enterprise, true, "enterprise travels alongside it");
+    assert.equal(aaa?.tokenExpiresAtMs, 1, "and the expiry the validity rule compares");
+  });
+});
