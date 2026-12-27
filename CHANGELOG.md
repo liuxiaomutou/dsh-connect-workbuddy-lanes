@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.22.9
+
+### 兼容 DSH 0.4.0
+
+- `engines.dsh` 从 `>=0.1.7-rc.1 <0.4.0-0` 放宽到 `>=0.1.7-rc.1 <0.5.0-0`，
+  修复 0.4.0-rc.1 下插件被兼容性检查直接跳过、路由全部 404 的问题。
+- `peerDependencies["@deepseek-ai/dsh-llm"]` 上限同步放宽到 `<0.5.0-0`，与上游
+  `dsh-connect-workbuddy` 5.43.8 一致。
+- 适配器、路由、settings.mutate、configEditor 与客户端槽位在 0.4 中接口未变，
+  无需代码改造；上游导出符号仍全部可用。
+
 ## 0.22.8
 
 ### 兼容 DSH 0.3.0-rc.2
