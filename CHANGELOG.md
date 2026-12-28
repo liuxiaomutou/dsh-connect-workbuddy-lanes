@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.22.10
+
+### 修复：lane 的模型勾选与原插件不同步
+
+- `enabledModelIds` / `contextBudgets` 不再在挂载时快照，改为每次应用模型选择、
+  刷新模型与生成状态时实时读取上游的 volatile `regions` 字段。
+- 保留未经过滤的原始 roster：在原插件里取消再重新勾选模型，也能在下次打开
+  lanes 面板（`/status`）或点「刷新模型」后立即生效，无需重启或重装。
+- 图片模型集合随上游图片勾选实时重算；`buildLane` 与 `refreshModels` 统一走
+  `installRoster`，避免刷新后又被旧快照覆盖。
+- 新增回归测试 `test/model-selection-sync.test.js`。
+
 ## 0.22.9
 
 ### 兼容 DSH 0.4.0
