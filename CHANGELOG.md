@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.22.11
+
+### 修复：gateway_auth 401 隔离与账号状态文案
+
+- lanes 侧新增 gateway 401 连续失败隔离：首次 6 小时，第二次 24 小时，
+  第 3 次起标记「待复测」并保持隔离，直到出现更新的成功 probe。
+- 隔离记录写入 lanes 独立账本 `.workbuddy-lanes-gateway.<region>.json`，
+  不被上游 probe 重写覆盖。
+- lanes 通用非 `ok` 状态文案改为「冷却已过」；「待复测」只保留给连续
+  gateway 401 隔离的账号。
+
 ## 0.22.10
 
 ### 修复：lane 的模型勾选与原插件不同步
