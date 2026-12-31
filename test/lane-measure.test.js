@@ -687,3 +687,56 @@ test("a successful probe resets the gateway strike count", async () => {
     assert.equal(reset.count, 1, "the successful probe came before this new failure");
   });
 });
+
+test("gateway 401 becomes failover-worthy while another usable account exists", async () => {
+  const { createGatewayFailoverClient } = await import("../lib/lane.js");
+  const calls = [];
+  const client = {
+    marker: 42,
+    async chatStream(credential) {
+      calls.push(credential.id);
+      return {
+        ok: false,
+        status: 401,
+        kind: "gateway_auth",
+        message: "<html><title>401 Authorization Required</title><center>openresty</center><em>APISIX</em></html>",
+      };
+    },
+    label() {
+      return this.marker;
+    },
+  };
+  const wrapped = createGatewayFailoverClient(client, {
+    accountIdOf: (credential) => credential.id,
+    hasAlternative: async (tried) => !tried.includes("bbb"),
+  });
+  const controller = new AbortController();
+
+  const first = await wrapped.chatStream({ id: "aaa" }, "{}", controller.signal);
+  assert.equal(calls[0], "aaa");
+  assert.equal(first.kind, "server", "the upstream shim must see a failover-worthy kind");
+  assert.equal(first.originalKind, "gateway_auth");
+  assert.equal(first.gatewayAuth, true);
+
+  const last = await wrapped.chatStream({ id: "bbb" }, "{}", controller.signal);
+  assert.equal(last.kind, "gateway_auth", "the final account keeps the real error");
+  assert.equal(wrapped.label(), 42, "unrelated client methods stay bound to the real client");
+});
+
+test("gateway 401 is not remapped when no other account can serve", async () => {
+  const { createGatewayFailoverClient } = await import("../lib/lane.js");
+  const wrapped = createGatewayFailoverClient(
+    {
+      async chatStream() {
+        return { ok: false, status: 401, kind: "gateway_auth", message: "<html>APISIX</html>" };
+      },
+    },
+    {
+      accountIdOf: (credential) => credential.id,
+      hasAlternative: async () => false,
+    },
+  );
+  const reply = await wrapped.chatStream({ id: "aaa" }, "{}", new AbortController().signal);
+  assert.equal(reply.kind, "gateway_auth");
+  assert.equal(reply.originalKind, undefined);
+});
