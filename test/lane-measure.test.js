@@ -610,3 +610,80 @@ test("credentialOwner and enterprise travel into the upstream member", async () 
     assert.equal(aaa?.tokenExpiresAtMs, 1, "and the expiry the validity rule compares");
   });
 });
+
+test("gateway_auth 401 failures use escalating quarantine windows and end in 待复测", async () => {
+  const {
+    readGatewayQuarantine,
+    recordGatewayAuthFailure,
+  } = await import("../lib/lane.js");
+  await withHome(undefined, async () => {
+    const hour = 60 * 60 * 1000;
+    const t0 = 1_700_000_000_000;
+    const first = await recordGatewayAuthFailure("cn", "aaa", "401 Authorization Required", t0);
+    assert.equal(first.count, 1);
+    assert.equal(first.retryAtMs, t0 + 6 * hour);
+    assert.equal(first.pendingRetest, false);
+
+    const second = await recordGatewayAuthFailure("cn", "aaa", "401 Authorization Required", first.retryAtMs + 1);
+    assert.equal(second.count, 2);
+    assert.equal(second.retryAtMs, first.retryAtMs + 1 + 24 * hour);
+    assert.equal(second.pendingRetest, false);
+
+    const third = await recordGatewayAuthFailure("cn", "aaa", "401 Authorization Required", second.retryAtMs + 1);
+    assert.equal(third.count, 3);
+    assert.equal(third.pendingRetest, true);
+    assert.equal(third.retryAtMs, undefined, "待复测 has no automatic expiry");
+
+    const ledger = await readGatewayQuarantine("cn");
+    assert.equal(ledger.aaa.pendingRetest, true);
+    assert.equal(ledger.aaa.count, 3);
+  });
+});
+
+test("gateway quarantine excludes the account and clears after a successful probe", async () => {
+  const {
+    applyGatewayQuarantine,
+    isGatewayAuthFailure,
+  } = await import("../lib/lane.js");
+  const now = 1_700_000_000_000;
+  assert.equal(isGatewayAuthFailure({ status: 401, kind: "gateway_auth", message: "<html>APISIX</html>" }), true);
+  assert.equal(isGatewayAuthFailure({ status: 401, message: "401 Authorization Required" }), true);
+  assert.equal(isGatewayAuthFailure({ status: 401, message: "unknown 401" }), false);
+
+  const ranked = [{ accountId: "aaa", probe: { outcome: "failed", atMs: now - 1 } }];
+  const pendingEntry = { aaa: { count: 3, lastAtMs: now, pendingRetest: true, message: "401" } };
+  const pending = applyGatewayQuarantine(ranked, pendingEntry, now);
+  assert.equal(pending[0].excludedBy, "failed");
+  assert.equal(pending[0].gatewayAuth.pendingRetest, true);
+
+  const cleared = applyGatewayQuarantine(
+    [{ accountId: "aaa", probe: { outcome: "ok", atMs: now + 1 } }],
+    pendingEntry,
+    now + 2,
+  );
+  assert.equal(cleared[0].excludedBy, undefined, "a newer successful probe overrides the stale strike");
+
+  const activeEntry = { aaa: { count: 1, lastAtMs: now, retryAtMs: now + 1000 } };
+  const active = applyGatewayQuarantine(ranked, activeEntry, now);
+  assert.equal(active[0].excludedBy, "failed");
+  assert.equal(active[0].probe.retryAtMs, now + 1000);
+  const expired = applyGatewayQuarantine(ranked, activeEntry, now + 1001);
+  assert.equal(expired[0].excludedBy, undefined, "a non-pending quarantine ends after its window");
+});
+
+test("a successful probe resets the gateway strike count", async () => {
+  const {
+    recordGatewayAuthFailure,
+  } = await import("../lib/lane.js");
+  await withHome(undefined, async (home) => {
+    const first = await recordGatewayAuthFailure("cn", "aaa", "401", 1000);
+    const second = await recordGatewayAuthFailure("cn", "aaa", "401", 2000);
+    assert.equal(second.count, first.count + 1);
+    await writeFile(join(home, ".workbuddy-pool.cn.json"), JSON.stringify({
+      version: 1,
+      probes: { aaa: { outcome: "ok", atMs: 3000 } },
+    }));
+    const reset = await recordGatewayAuthFailure("cn", "aaa", "401", 4000);
+    assert.equal(reset.count, 1, "the successful probe came before this new failure");
+  });
+});
